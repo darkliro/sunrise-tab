@@ -1,0 +1,11 @@
+[package]
+name = "sunrise-tab"
+version = "0.1.0"
+edition = "2024"
+license = "PolyForm-Shield-1.0.0"
+rust-version = "1.95"
+description = "A first-party, modular NEZNAMY/TAB-parity engine for Sunrise servers"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"

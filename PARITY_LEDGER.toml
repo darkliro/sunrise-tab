@@ -1,0 +1,378 @@
+# NEZNAMY/TAB parity ledger for sunrise-tab.
+#
+# Upstream oracle: /tmp/upstream-tab (NEZNAMY/TAB master, config-version 8)
+# status: "done" | "partial" | "todo" | "platform"
+# coverage score: done = 1, partial = 0.5, todo = 0, platform = 0
+
+# ============================================================================
+# 1. Config, Property Resolution & Formatting (wave 1)
+# ============================================================================
+
+[[feature]]
+id = "config.schema_load"
+category = "config"
+upstream = "config.yml / groups.yml / users.yml / animations.yml"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["yaml-compat", "toml-native", "defaults", "validation"]
+tests = ["loads_defaults_from_empty_toml", "deserializes_full_config_and_yaml_style_aliases", "validates_invalid_intervals_and_animations"]
+notes = "Deserialize TAB config, groups, users, and animations with safe defaults."
+
+[[feature]]
+id = "config.property_precedence"
+category = "config"
+upstream = "config/files/{Groups,Users}.java"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["per-world", "per-user-uuid", "per-user-name", "per-group", "default-fallback"]
+tests = ["resolves_six_tier_property_precedence"]
+notes = "6-tier property resolution: user+world > user > group+world > group > _DEFAULT_+world > _DEFAULT_."
+
+[[feature]]
+id = "config.runtime_mutation"
+category = "config"
+upstream = "command/{Group,Player,Property}Command.java"
+status = "done"
+weight = 2
+wave = 1
+semantics = ["set-group-prop", "set-user-prop", "clear-prop", "dirty-flag"]
+tests = ["runtime_mutation_tracks_dirty_targets_and_affected_players"]
+notes = "Mutate group/user properties at runtime and invalidate affected players."
+
+[[feature]]
+id = "format.legacy_and_hex"
+category = "format"
+upstream = "shared/chat/rgb/*"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["ampersand-codes", "section-codes", "hex-rrggbb", "last-color-extraction"]
+tests = ["legacy_ampersand_and_section_codes", "hex_rrggbb_and_ampersand_hex", "hex_downsamples_when_rgb_disabled", "trailing_color_extraction_for_team_colors", "strip_colors_removes_legacy_hex_and_minimessage"]
+notes = "Parse legacy &/§ color codes and #RRGGBB / &#RRGGBB hex colors; extract trailing color for team color."
+
+[[feature]]
+id = "format.gradients"
+category = "format"
+upstream = "shared/chat/rgb/gradient/*"
+status = "done"
+weight = 2
+wave = 1
+semantics = ["rgb-gradient", "multi-stop", "preserve-decorations"]
+tests = ["tab_rgb_gradient_interpolates_and_preserves_decorations", "tab_multi_stop_gradient", "gradient_single_char_and_inline_decorations"]
+notes = "Interpolate <#RRGGBB>text</#RRGGBB> gradients while preserving bold/italic/strikethrough."
+
+[[feature]]
+id = "format.minimessage_subset"
+category = "format"
+upstream = "shared/chat/hook/MiniMessageHook.java"
+status = "done"
+weight = 1
+wave = 1
+semantics = ["named-colors", "decorations", "hex-tags", "gradient-tags"]
+tests = ["minimessage_named_colors_decorations_and_hex", "minimessage_gradient_multi_stop", "minimessage_can_be_disabled"]
+notes = "Support common MiniMessage tags when components.minimessage-support is enabled."
+
+# ============================================================================
+# 2. Placeholder Engine, Conditions, Animations & Vault Bridge (wave 1)
+# ============================================================================
+
+[[feature]]
+id = "placeholder.registry"
+category = "placeholder"
+upstream = "placeholders/PlaceholderManagerImpl.java"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["server-placeholder", "player-placeholder", "relational-placeholder", "nested-resolution"]
+tests = ["resolves_server_player_and_relational_placeholders", "nested_placeholders_resolve_and_guard_cycles"]
+notes = "Register and resolve %...% server, player, and %rel_...% relational placeholders with cycle guard."
+
+[[feature]]
+id = "placeholder.builtin_universal"
+category = "placeholder"
+upstream = "placeholders/UniversalPlaceholderRegistry.java"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["player", "uuid", "world", "server", "group", "ping", "gamemode", "vanished", "online", "worldonline", "staffonline", "time", "date", "memory"]
+tests = ["builtin_universal_placeholders_and_time_offset"]
+notes = "Built-in universal placeholders with date-format, time-format, and time-offset."
+
+[[feature]]
+id = "placeholder.refresh_scheduler"
+category = "placeholder"
+upstream = "placeholders/PlaceholderRefreshTask.java"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["default-interval", "per-placeholder-interval", "event-only-minus-one", "change-detection"]
+tests = ["refresh_scheduler_respects_intervals_event_only_and_change_detection"]
+notes = "Tick-driven refresh scheduler that only emits dirty notifications when resolved values change."
+
+[[feature]]
+id = "placeholder.output_replacements"
+category = "placeholder"
+upstream = "placeholders/PlaceholderReplacementPattern.java"
+status = "done"
+weight = 2
+wave = 1
+semantics = ["exact-match", "numeric-range", "else-fallback", "nested-placeholder"]
+tests = ["output_replacements_exact_range_else_and_nested"]
+notes = "Map raw placeholder outputs via exact strings, numeric ranges (a~b), or else fallback."
+
+[[feature]]
+id = "placeholder.conditions"
+category = "placeholder"
+upstream = "placeholders/conditions/*"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["and-semicolon", "or-pipe", "eq-ne-lt-le-gt-ge", "starts-ends-contains", "permission-check", "condition-placeholder"]
+tests = ["condition_evaluator_supports_and_or_comparisons_permissions_and_named_conditions"]
+notes = "Boolean/comparison condition evaluator for display-condition, disable-condition, and %condition:<name>%."
+
+[[feature]]
+id = "animation.engine"
+category = "animation"
+upstream = "placeholders/animation/Animation.java"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["change-interval-ms", "frame-cycling", "nested-placeholders", "animation-placeholder"]
+tests = ["cycles_frames_by_change_interval_and_wraps_around", "tick_reports_only_changed_animations_and_next_change_ms", "resolves_animation_placeholders_and_preserves_unknowns_and_literals", "resolves_nested_animations_and_external_placeholders", "breaks_direct_and_mutual_animation_cycles_safely"]
+notes = "Time-based frame cycling for animations.yml exposed as %animation:<name>%."
+
+[[feature]]
+id = "vault.group_prefix_bridge"
+category = "vault_bridge"
+upstream = "hook/LuckPermsHook.java + config.yml assign-groups-by-permissions"
+status = "done"
+weight = 3
+wave = 1
+semantics = ["provider-trait", "primary-group", "prefix-suffix", "assign-by-permissions", "primary-group-finding-list", "permission-refresh-interval"]
+tests = ["uses_provider_primary_group_when_assign_by_permissions_is_false", "assign_groups_by_permissions_follows_finding_list_order", "falls_back_to_primary_group_finding_list_when_primary_missing", "caches_state_and_permissions_for_refresh_interval"]
+notes = "Trait bridge to sunrise-vault / permission backends plus fallback permission-list group resolution."
+
+# ============================================================================
+# 3. Sorting & Playerlist Formatting (wave 2)
+# ============================================================================
+
+[[feature]]
+id = "sorting.groups_and_permissions"
+category = "sorting"
+upstream = "features/sorting/types/{Groups,Permissions}.java"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["groups-priority-list", "permissions-priority-list", "case-sensitivity"]
+tests = ["groups_and_permissions_sorting_respects_priority_and_case"]
+notes = "Encode GROUPS:... and PERMISSIONS:... sorting keys."
+
+[[feature]]
+id = "sorting.placeholder_types"
+category = "sorting"
+upstream = "features/sorting/types/Placeholder*.java"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["list-order", "a-to-z", "z-to-a", "high-to-low", "low-to-high"]
+tests = ["placeholder_sorting_types_all_five_modes"]
+notes = "Encode all 5 placeholder sorting types including numeric fixed-width and inverted ordering."
+
+[[feature]]
+id = "sorting.team_name_encoder"
+category = "sorting"
+upstream = "features/sorting/Sorting.java"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["composite-key", "anti-collision-suffix", "deterministic-recompute"]
+tests = ["anti_collision_suffix_and_deterministic_recompute"]
+notes = "Compose chained sorting types into unique, collision-free scoreboard team names."
+
+[[feature]]
+id = "playerlist.name_formatting"
+category = "playerlist"
+upstream = "features/playerlist/TabListFormat.java"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["tabprefix", "customtabname", "tabsuffix", "disable-condition", "diff-packet"]
+tests = ["formats_display_name_with_properties_and_deduplicates"]
+notes = "Format player tablist display name per viewer and emit UpdateDisplayName only on change."
+
+[[feature]]
+id = "playerlist.per_world_visibility"
+category = "playerlist"
+upstream = "config.yml per-world-playerlist"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["shared-world-groups", "bypass-permission", "disable-condition"]
+tests = ["per_world_visibility_shared_groups_and_bypass"]
+notes = "Filter playerlist visibility by world groups with optional staff bypass permission."
+
+[[feature]]
+id = "playerlist.ping_spoof"
+category = "playerlist"
+upstream = "features/pingspoof/PingSpoof.java"
+status = "done"
+weight = 1
+wave = 2
+semantics = ["fixed-latency-override", "toggle-enabled"]
+tests = ["ping_spoof_overrides_reported_latency"]
+notes = "Override reported tablist ping latency when ping-spoof.enabled is true."
+
+# ============================================================================
+# 4. Tablist Header & Footer (wave 2)
+# ============================================================================
+
+[[feature]]
+id = "header_footer.designs"
+category = "header_footer"
+upstream = "features/header/HeaderFooter.java"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["ordered-designs", "display-condition", "default-fallback", "multiline-join"]
+tests = ["selects_ordered_design_or_falls_back_to_default"]
+notes = "Select active header/footer design per player based on display-condition."
+
+[[feature]]
+id = "header_footer.animated_diff"
+category = "header_footer"
+upstream = "features/header/HeaderFooter.java"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["placeholder-refresh", "animation-tick", "deduplicated-packet"]
+tests = ["animation_tick_emits_packet_only_on_diff"]
+notes = "Re-render header/footer on animation or placeholder tick and emit packet only on diff."
+
+# ============================================================================
+# 5. Nametag Teams (wave 2)
+# ============================================================================
+
+[[feature]]
+id = "nametag.team_lifecycle"
+category = "nametag"
+upstream = "features/nametags/NameTag.java"
+status = "done"
+weight = 3
+wave = 2
+semantics = ["tagprefix", "tagsuffix", "team-color", "create-update-remove-diff", "disable-condition"]
+tests = ["team_lifecycle_create_update_rename_and_remove"]
+notes = "Manage scoreboard teams for overhead nametags with minimal packet diffs."
+
+[[feature]]
+id = "nametag.collision_and_visibility"
+category = "nametag"
+upstream = "features/nametags/{CollisionManager,VisibilityRefresher}.java"
+status = "done"
+weight = 2
+wave = 2
+semantics = ["enable-collision", "per-player-collision-override", "invisible-nametags", "friendly-invisibles", "toggle-nametag"]
+tests = ["team_lifecycle_create_update_rename_and_remove"]
+notes = "Support collision rules, invisible nametags, friendly invisibles, and per-player show/hide toggles."
+
+# ============================================================================
+# 6. Flicker-Free Sidebar Scoreboards (wave 3)
+# ============================================================================
+
+[[feature]]
+id = "scoreboard.selection_and_lifecycle"
+category = "scoreboard"
+upstream = "features/scoreboard/ScoreboardManagerImpl.java"
+status = "done"
+weight = 3
+wave = 3
+semantics = ["display-condition", "delay-on-join", "hidden-by-default", "remember-toggle", "announce-timer"]
+tests = ["initial_render_creates_objective_displays_sidebar_and_sets_scores", "switching_scoreboard_resets_extra_lines_without_recreating_objective", "toggle_and_remember_toggle_choice_and_delay_on_join", "static_number_and_forced_scoreboard_override"]
+notes = "Select active scoreboard per player, honor join delay, toggle state, and timed announcements."
+
+[[feature]]
+id = "scoreboard.flicker_free_lines"
+category = "scoreboard"
+upstream = "features/scoreboard/lines/{NoFlickerLine,LongLine,EmptyLine}.java"
+status = "done"
+weight = 3
+wave = 3
+semantics = ["stable-team-entries", "in-place-prefix-suffix-update", "right-aligned-pipe-number-format", "empty-lines", "dynamic-title"]
+tests = ["flicker_free_diff_only_updates_changed_title_and_lines"]
+notes = "Zero-flicker sidebar line updates via stable team entries and 1.20.3+ || right-aligned number format."
+
+# ============================================================================
+# 7. Dynamic BossBars (wave 3)
+# ============================================================================
+
+[[feature]]
+id = "bossbar.dynamic_rendering"
+category = "bossbar"
+upstream = "features/bossbar/{BossBarManagerImpl,BossBarLine}.java"
+status = "done"
+weight = 3
+wave = 3
+semantics = ["dynamic-text", "dynamic-progress-0-100", "dynamic-color", "dynamic-style", "display-condition", "diff-packets"]
+tests = ["adds_matching_bars_and_diffs_title_progress_and_style", "condition_adds_and_removes_bar_dynamically"]
+notes = "Render multiple bossbars per player with dynamic placeholders/animations and minimal update packets."
+
+[[feature]]
+id = "bossbar.toggle_and_announce"
+category = "bossbar"
+upstream = "command/bossbar/*"
+status = "done"
+weight = 2
+wave = 3
+semantics = ["hidden-by-default", "remember-toggle", "send-to-player", "timed-announce"]
+tests = ["toggle_and_remember_toggle_choice", "announcement_bar_shows_counts_down_and_expires"]
+notes = "Support /bossbar on|off|toggle|send|announce and persistent toggle preferences."
+
+# ============================================================================
+# 8. Objectives, Layout, Commands & Engine Integration (wave 3 & 4)
+# ============================================================================
+
+[[feature]]
+id = "objectives.playerlist_and_belowname"
+category = "objectives"
+upstream = "features/{playerlistobjective,belowname}/*"
+status = "done"
+weight = 2
+wave = 3
+semantics = ["playerlist-value-fancy", "render-type-integer-hearts", "belowname-value-title", "disable-condition"]
+tests = ["playerlist_objective_renders_numeric_and_fancy_scores", "playerlist_objective_hearts_render_type_and_disable_condition", "belowname_objective_uses_title_and_fancy_default", "objectives_reset_stale_scores_and_remove_on_quit"]
+notes = "Playerlist numeric/heart objective and belowname health/custom objective."
+
+[[feature]]
+id = "layout.custom_slots"
+category = "layout"
+upstream = "features/layout/*"
+status = "done"
+weight = 2
+wave = 3
+semantics = ["slot-count-80", "direction-columns-rows", "fixed-slots", "group-slot-ranges", "remaining-players-text"]
+tests = ["columns_and_rows_direction_translate_slots", "fixed_slots_and_group_ranges_build_slot_plan", "remaining_players_text_uses_last_group_slot", "layout_display_condition_and_disabled_config"]
+notes = "Custom 80-slot tablist layout with fixed slots, conditional player groups, and overflow text."
+
+[[feature]]
+id = "commands.tab_sb_bossbar"
+category = "commands"
+upstream = "shared/command/*"
+status = "done"
+weight = 2
+wave = 4
+semantics = ["tab-reload", "tab-debug", "tab-parse", "tab-group-player", "tab-nametag-collision", "sb-subcommands", "bossbar-subcommands"]
+tests = ["parses_reload_debug_and_parse", "parses_group_and_player_property_commands_with_world_scope", "parses_nametag_and_collision", "parses_scoreboard_and_bossbar_subcommands", "permission_gate_requires_subcommand_permission_or_admin", "rejects_unknown_and_malformed_commands"]
+notes = "Command parser and dispatcher for /tab, /sb, and /bossbar with permission checks."
+
+[[feature]]
+id = "engine.orchestrator"
+category = "engine"
+upstream = "shared/TAB.java + features/FeatureManager.java"
+status = "done"
+weight = 3
+wave = 4
+semantics = ["player-join-quit-world-group", "tick-loop", "reload", "packet-batch-output"]
+tests = ["on_player_join_emits_header_playerlist_nametag_and_objective_packets", "tick_is_idempotent_when_nothing_changes", "player_update_and_reload_emit_diffed_packets", "quit_resets_objective_scores_for_remaining_viewers", "execute_command_dispatches_with_permission_checks"]
+notes = "Top-level TabEngine coordinating all features, placeholder ticks, and deterministic packet emission."
