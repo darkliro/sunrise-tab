@@ -82,10 +82,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sunrise-plugin-sdk"
+version = "3.3.0"
+
+[[package]]
 name = "sunrise-tab"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "sunrise-plugin-sdk",
  "toml",
 ]
 

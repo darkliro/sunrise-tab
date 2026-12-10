@@ -21,8 +21,11 @@ pub mod objectives;
 pub mod placeholder;
 pub mod playerlist;
 pub mod scoreboard;
+pub mod sdk_plugin;
 pub mod sorting;
 pub mod vault_bridge;
+
+pub use sdk_plugin::{TabPlugin, TabService};
 
 /// Stable 128-bit player identifier (matches Minecraft UUID).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
