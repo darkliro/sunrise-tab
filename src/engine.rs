@@ -167,6 +167,13 @@ impl TabEngine {
         self.refresh_all(now_ms)
     }
 
+    /// Replaces the tracked snapshots without refreshing; the next `tick` renders them.
+    pub fn sync_players(&mut self, players: Vec<PlayerSnapshot>) {
+        for player in players {
+            self.players.insert(player.id, player);
+        }
+    }
+
     pub fn tick(&mut self, now_ms: u64) -> Vec<TabPacket> {
         {
             let ctx = PlaceholderContext::new(&self.server, &self.players);

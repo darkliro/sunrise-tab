@@ -1,18 +1,24 @@
 //! `sunrise-plugin-sdk` v3.3.0 host binding for the tab engine.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sunrise_plugin_sdk::actor::MessageSink;
 use sunrise_plugin_sdk::brigadier::ArgumentType;
 use sunrise_plugin_sdk::command::{ArgSpec, CommandContext, CommandSpec};
+use sunrise_plugin_sdk::component::Component;
 use sunrise_plugin_sdk::error::SdkResult;
 use sunrise_plugin_sdk::event::EventPriority;
 use sunrise_plugin_sdk::events::player::{PlayerJoinEvent, PlayerQuitEvent};
+use sunrise_plugin_sdk::feedback::{
+    BossBar, BossBarColor as SdkBossBarColor, BossBarStyle as SdkBossBarStyle,
+};
+use sunrise_plugin_sdk::folia::FoliaTaskId;
 use sunrise_plugin_sdk::identity::PlayerId as SdkPlayerId;
 use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
 use sunrise_plugin_sdk::plugin::{CommandResult as SdkCommandResult, PluginMeta};
+use sunrise_plugin_sdk::scoreboard::{DisplaySlot, ObjectiveRenderType, Scoreboard};
 use sunrise_plugin_sdk::server::ServerContext;
 use sunrise_plugin_sdk::world_services::GameMode;
 
@@ -24,10 +30,16 @@ use crate::commands::{
 };
 use crate::config::TabConfigBundle;
 use crate::engine::{CommandResult as EngineCommandResult, TabEngine};
-use crate::{PlayerId, PlayerSnapshot, TabError};
+use crate::{
+    BossBarAction, BossBarColor, BossBarStyle, PlayerId, PlayerSnapshot, RenderType,
+    ScoreboardAction, TabError, TabPacket,
+};
 
 pub const PLUGIN_NAME: &str = "sunrise-tab";
 pub const PAPI_SOFT_DEPENDENCY: &str = "sunrise-papi";
+
+const REFRESH_DELAY_TICKS: u64 = 1;
+const REFRESH_PERIOD_TICKS: u64 = 20;
 
 const COMMAND_PERMISSIONS: &[&str] = &[
     PERMISSION_ADMIN,
@@ -44,9 +56,14 @@ const COMMAND_PERMISSIONS: &[&str] = &[
     PERMISSION_BOSSBAR_ANNOUNCE,
 ];
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Shared tab engine handle exposed to other plugins through the service registry.
 pub struct TabService {
     engine: Mutex<TabEngine>,
+    bossbars: Mutex<BTreeMap<PlayerId, BTreeMap<String, BossBar>>>,
 }
 
 impl TabService {
@@ -57,17 +74,12 @@ impl TabService {
     pub fn with_bundle(bundle: TabConfigBundle) -> Result<Self, TabError> {
         Ok(Self {
             engine: Mutex::new(TabEngine::new(bundle)?),
+            bossbars: Mutex::new(BTreeMap::new()),
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, TabEngine> {
-        self.engine
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     pub fn player_count(&self) -> usize {
-        self.lock().players().len()
+        lock(&self.engine).players().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -75,7 +87,7 @@ impl TabService {
     }
 
     pub fn player_names(&self) -> Vec<String> {
-        self.lock()
+        lock(&self.engine)
             .players()
             .values()
             .map(|player| player.name.clone())
@@ -88,23 +100,124 @@ impl TabService {
         input: &str,
         now_ms: u64,
     ) -> Result<EngineCommandResult, TabError> {
-        self.lock().execute_command(sender, input, now_ms)
+        lock(&self.engine).execute_command(sender, input, now_ms)
     }
 
-    fn on_join(&self, player: PlayerSnapshot, now_ms: u64) {
-        let _ = self.lock().on_player_join(player, now_ms);
+    /// Applies the packets a command produced to the live server.
+    pub fn apply_result(&self, server: &mut dyn ServerContext, result: EngineCommandResult) {
+        self.apply(server, result.packets);
     }
 
-    fn on_quit(&self, player: PlayerId, now_ms: u64) {
-        let _ = self.lock().on_player_quit(player, now_ms);
+    fn handle_join(&self, server: &mut dyn ServerContext, player: SdkPlayerId, now_ms: u64) {
+        let snapshot = snapshot_for(server, player, &player.to_string());
+        let packets = lock(&self.engine).on_player_join(snapshot, now_ms);
+        self.apply(server, packets);
+    }
+
+    fn handle_quit(&self, server: &mut dyn ServerContext, player: SdkPlayerId, now_ms: u64) {
+        let packets = lock(&self.engine).on_player_quit(PlayerId(player.as_u128()), now_ms);
+        self.apply(server, packets);
+    }
+
+    /// Refreshes every online player's snapshot and pushes the engine's tab output to them.
+    pub fn refresh(&self, server: &mut dyn ServerContext, now_ms: u64) {
+        let players = online_snapshots(server);
+        let packets = {
+            let mut engine = lock(&self.engine);
+            engine.sync_players(players);
+            engine.tick(now_ms)
+        };
+        self.apply(server, packets);
     }
 
     /// Drops every tracked player and the per-player tablist state they own.
     pub fn clear(&self) {
-        let mut engine = self.lock();
+        let mut engine = lock(&self.engine);
         let players: Vec<PlayerId> = engine.players().keys().copied().collect();
         for player in players {
             let _ = engine.on_player_quit(player, now_ms());
+        }
+        drop(engine);
+        lock(&self.bossbars).clear();
+    }
+
+    fn apply(&self, server: &mut dyn ServerContext, packets: Vec<TabPacket>) {
+        for packet in packets {
+            match packet {
+                TabPacket::SetHeaderFooter {
+                    viewer,
+                    header,
+                    footer,
+                } => {
+                    let header = Component::from_legacy(&header);
+                    let footer = Component::from_legacy(&footer);
+                    server.with_player(SdkPlayerId::new(viewer.0), &mut |player| {
+                        player
+                            .set_tab_list_header_footer(Some(header.clone()), Some(footer.clone()));
+                    });
+                }
+                TabPacket::Scoreboard { action, .. } => {
+                    apply_scoreboard(server.scoreboard_mut(), action);
+                }
+                TabPacket::BossBar { viewer, action } => {
+                    self.apply_bossbar(server, viewer, action);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_bossbar(
+        &self,
+        server: &mut dyn ServerContext,
+        viewer: PlayerId,
+        action: BossBarAction,
+    ) {
+        let mut bossbars = lock(&self.bossbars);
+        let player_bars = bossbars.entry(viewer).or_default();
+        let sdk_viewer = SdkPlayerId::new(viewer.0);
+        match action {
+            BossBarAction::Add {
+                id,
+                title,
+                progress,
+                color,
+                style,
+            } => {
+                let Ok(bar) = BossBar::new(
+                    Component::from_legacy(&title),
+                    sdk_bossbar_color(color),
+                    sdk_bossbar_style(style),
+                    clamp_progress(progress),
+                ) else {
+                    return;
+                };
+                player_bars.insert(id, bar.clone());
+                server.feedback_mut().show_boss_bar(sdk_viewer, &bar);
+            }
+            BossBarAction::Remove { id } => {
+                player_bars.remove(&id);
+            }
+            BossBarAction::UpdateTitle { id, title } => {
+                if let Some(bar) = player_bars.get_mut(&id) {
+                    bar.set_title(Component::from_legacy(&title));
+                    server.feedback_mut().show_boss_bar(sdk_viewer, bar);
+                }
+            }
+            BossBarAction::UpdateProgress { id, progress } => {
+                if let Some(bar) = player_bars.get_mut(&id)
+                    && bar.set_progress(clamp_progress(progress)).is_ok()
+                {
+                    server.feedback_mut().show_boss_bar(sdk_viewer, bar);
+                }
+            }
+            BossBarAction::UpdateStyle { id, color, style } => {
+                if let Some(bar) = player_bars.get_mut(&id) {
+                    bar.set_color(sdk_bossbar_color(color));
+                    bar.set_style(sdk_bossbar_style(style));
+                    server.feedback_mut().show_boss_bar(sdk_viewer, bar);
+                }
+            }
         }
     }
 }
@@ -113,17 +226,23 @@ impl TabService {
 pub struct TabPlugin {
     meta: PluginMeta,
     service: Arc<TabService>,
+    refresh_task: Option<FoliaTaskId>,
 }
 
 impl TabPlugin {
     pub const NAME: &'static str = PLUGIN_NAME;
 
     pub fn new() -> Result<Self, TabError> {
+        Self::with_bundle(TabConfigBundle::default())
+    }
+
+    pub fn with_bundle(bundle: TabConfigBundle) -> Result<Self, TabError> {
         let mut meta = PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"));
         meta.soft_depends.push(PAPI_SOFT_DEPENDENCY.to_string());
         Ok(Self {
             meta,
-            service: Arc::new(TabService::new()?),
+            service: Arc::new(TabService::with_bundle(bundle)?),
+            refresh_task: None,
         })
     }
 
@@ -142,14 +261,23 @@ impl Plugin for TabPlugin {
 
         let join_service = Arc::clone(&self.service);
         ctx.subscribe::<PlayerJoinEvent>(EventPriority::Normal, move |event, server| {
-            let snapshot = snapshot_for(server, event.player, &event.player.to_string());
-            join_service.on_join(snapshot, now_ms());
+            join_service.handle_join(server, event.player, now_ms());
         });
 
         let quit_service = Arc::clone(&self.service);
-        ctx.subscribe::<PlayerQuitEvent>(EventPriority::Normal, move |event, _server| {
-            quit_service.on_quit(PlayerId(event.player.as_u128()), now_ms());
+        ctx.subscribe::<PlayerQuitEvent>(EventPriority::Normal, move |event, server| {
+            quit_service.handle_quit(server, event.player, now_ms());
         });
+
+        let refresh_service = Arc::clone(&self.service);
+        let owner = ctx.folia_owner();
+        let task = ctx.server().global_scheduler_mut().run_at_fixed_rate(
+            owner,
+            REFRESH_DELAY_TICKS,
+            REFRESH_PERIOD_TICKS,
+            Box::new(move |server, _handle| refresh_service.refresh(server, now_ms())),
+        )?;
+        self.refresh_task = Some(task);
 
         let command_service = Arc::clone(&self.service);
         ctx.register_command(
@@ -163,7 +291,11 @@ impl Plugin for TabPlugin {
         )
     }
 
-    fn on_disable(&mut self, _ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+    fn on_disable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+        if let Some(task) = self.refresh_task.take() {
+            let owner = ctx.folia_owner();
+            let _ = ctx.server().global_scheduler_mut().cancel(owner, task);
+        }
         self.service.clear();
         Ok(())
     }
@@ -183,9 +315,10 @@ fn run_command(
     };
     match service.execute(&sender, &input, now_ms()) {
         Ok(result) => {
-            for message in result.messages {
-                sink.send_message(&message);
+            for message in &result.messages {
+                sink.send_message(message);
             }
+            service.apply_result(server, result);
             SdkCommandResult::Ok(None)
         }
         Err(error) => error_result(error),
@@ -208,6 +341,14 @@ fn sender_for(context: &CommandContext<'_>, server: &mut dyn ServerContext) -> C
     let mut snapshot = snapshot_for(server, player_id, actor.name());
     snapshot.permissions = granted;
     CommandSender::Player(snapshot)
+}
+
+fn online_snapshots(server: &mut dyn ServerContext) -> Vec<PlayerSnapshot> {
+    let players = server.online_players();
+    players
+        .into_iter()
+        .map(|player| snapshot_for(server, player.id, &player.name))
+        .collect()
 }
 
 fn snapshot_for(
@@ -247,6 +388,111 @@ fn game_mode_code(mode: GameMode) -> u8 {
         GameMode::Creative => 1,
         GameMode::Adventure => 2,
         GameMode::Spectator => 3,
+    }
+}
+
+fn apply_scoreboard(board: &mut Scoreboard, action: ScoreboardAction) {
+    match action {
+        ScoreboardAction::CreateObjective {
+            name,
+            title,
+            render_type,
+        }
+        | ScoreboardAction::UpdateObjective {
+            name,
+            title,
+            render_type,
+        } => {
+            let title = Component::from_legacy(&title);
+            let render_type = objective_render_type(render_type);
+            match board.get_objective_mut(&name) {
+                Some(existing) => {
+                    existing.display_name = title;
+                    existing.render_type = render_type;
+                }
+                None => {
+                    let objective = board.register_objective(name, "dummy", title);
+                    objective.render_type = render_type;
+                }
+            }
+        }
+        ScoreboardAction::RemoveObjective { name } => {
+            board.unregister_objective(&name);
+        }
+        ScoreboardAction::DisplaySidebar { objective } => {
+            set_display_slot(board, DisplaySlot::Sidebar, objective.as_deref());
+        }
+        ScoreboardAction::DisplayPlayerList { objective } => {
+            set_display_slot(board, DisplaySlot::PlayerList, objective.as_deref());
+        }
+        ScoreboardAction::DisplayBelowName { objective } => {
+            set_display_slot(board, DisplaySlot::BelowName, objective.as_deref());
+        }
+        ScoreboardAction::SetScore {
+            objective,
+            holder,
+            score,
+            ..
+        } => {
+            if let Some(target) = board.get_objective_mut(&objective) {
+                target.set_score(holder, score);
+            }
+        }
+        ScoreboardAction::ResetScore { objective, holder } => {
+            if let Some(target) = board.get_objective_mut(&objective) {
+                target.reset_score(&holder);
+            }
+        }
+    }
+}
+
+fn set_display_slot(board: &mut Scoreboard, slot: DisplaySlot, objective: Option<&str>) {
+    for existing in board.objectives.values_mut() {
+        if existing.display_slot == Some(slot) {
+            existing.display_slot = None;
+        }
+    }
+    if let Some(name) = objective
+        && let Some(target) = board.get_objective_mut(name)
+    {
+        target.display_slot = Some(slot);
+    }
+}
+
+fn objective_render_type(render_type: RenderType) -> ObjectiveRenderType {
+    match render_type {
+        RenderType::Integer => ObjectiveRenderType::Integer,
+        RenderType::Hearts => ObjectiveRenderType::Hearts,
+    }
+}
+
+fn sdk_bossbar_color(color: BossBarColor) -> SdkBossBarColor {
+    match color {
+        BossBarColor::Pink => SdkBossBarColor::Pink,
+        BossBarColor::Blue => SdkBossBarColor::Blue,
+        BossBarColor::Red => SdkBossBarColor::Red,
+        BossBarColor::Green => SdkBossBarColor::Green,
+        BossBarColor::Yellow => SdkBossBarColor::Yellow,
+        BossBarColor::Purple => SdkBossBarColor::Purple,
+        BossBarColor::White => SdkBossBarColor::White,
+    }
+}
+
+fn sdk_bossbar_style(style: BossBarStyle) -> SdkBossBarStyle {
+    match style {
+        BossBarStyle::Progress => SdkBossBarStyle::Progress,
+        BossBarStyle::Notched6 => SdkBossBarStyle::Notched6,
+        BossBarStyle::Notched10 => SdkBossBarStyle::Notched10,
+        BossBarStyle::Notched12 => SdkBossBarStyle::Notched12,
+        BossBarStyle::Notched20 => SdkBossBarStyle::Notched20,
+    }
+}
+
+fn clamp_progress(progress: f32) -> f32 {
+    if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 

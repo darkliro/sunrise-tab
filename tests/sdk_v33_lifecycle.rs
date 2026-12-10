@@ -3,9 +3,10 @@ use std::sync::Arc;
 use sunrise_plugin_sdk::actor::VecMessageSink;
 use sunrise_plugin_sdk::events::player::{PlayerJoinEvent, PlayerQuitEvent};
 use sunrise_plugin_sdk::prelude::{
-    CommandActor, CommandResult, LiveServerHost, Location, MockPlayer, MockWorld, PlayerId,
-    PluginManager, PluginState, SdkResult, WorldId, dispatch_event,
+    CommandActor, CommandResult, Component, LiveServerHost, Location, MockPlayer, MockWorld,
+    PlayerId, PluginManager, PluginState, SdkResult, Server, WorldId, dispatch_event,
 };
+use sunrise_tab::config::TabConfigBundle;
 use sunrise_tab::sdk_plugin::{TabPlugin, TabService};
 
 fn ok_text(result: CommandResult, sink: &VecMessageSink) -> String {
@@ -15,10 +16,29 @@ fn ok_text(result: CommandResult, sink: &VecMessageSink) -> String {
     }
 }
 
+fn plugin_error(error: impl std::fmt::Display) -> sunrise_plugin_sdk::error::SdkError {
+    sunrise_plugin_sdk::error::SdkError::PluginError(error.to_string())
+}
+
+fn header_text(host: &mut LiveServerHost, player: PlayerId) -> Option<String> {
+    let mut header = None;
+    <LiveServerHost as Server>::with_player(host, player, &mut |view| {
+        header = view.tab_list_header().map(Component::to_plain_text);
+    });
+    header
+}
+
+fn footer_text(host: &mut LiveServerHost, player: PlayerId) -> Option<String> {
+    let mut footer = None;
+    <LiveServerHost as Server>::with_player(host, player, &mut |view| {
+        footer = view.tab_list_footer().map(Component::to_plain_text);
+    });
+    footer
+}
+
 #[test]
 fn tab_plugin_boots_and_tears_down_in_live_host() -> SdkResult<()> {
-    let plugin = TabPlugin::new()
-        .map_err(|error| sunrise_plugin_sdk::error::SdkError::PluginError(error.to_string()))?;
+    let plugin = TabPlugin::new().map_err(plugin_error)?;
     let service = plugin.service();
     let mut manager = PluginManager::new();
     manager.register(Box::new(plugin))?;
@@ -90,6 +110,61 @@ fn tab_plugin_boots_and_tears_down_in_live_host() -> SdkResult<()> {
     assert_eq!(host.commands().command_count(), 0);
     assert_eq!(host.event_bus().listener_count(), 0);
     assert!(host.folia().folia_handle().is_empty());
+    assert_eq!(host.folia_mut().cancel_all_for_plugin(TabPlugin::NAME), 0);
     assert!(service.is_empty());
+    Ok(())
+}
+
+#[test]
+fn live_header_footer_render_on_join_and_refresh_on_tick() -> SdkResult<()> {
+    let bundle = TabConfigBundle::from_toml(
+        r#"
+[header-footer]
+header = ["HP %health%"]
+footer = ["%player%"]
+"#,
+        "",
+        "",
+        "",
+    )
+    .map_err(plugin_error)?;
+    let plugin = TabPlugin::with_bundle(bundle).map_err(plugin_error)?;
+    let service = plugin.service();
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+
+    let mut host = LiveServerHost::new();
+    let world = WorldId::new("overworld")?;
+    host.server_mut().add_world(MockWorld::new(world.clone()));
+    let player_id = PlayerId::new(42);
+    host.server_mut().add_player(MockPlayer::new(
+        player_id,
+        "Steve",
+        Location::at(world, 1.0, 64.0, 1.0),
+    ));
+    manager.enable_all(&mut host)?;
+
+    let mut join = PlayerJoinEvent {
+        player: player_id,
+        join_message: None,
+    };
+    dispatch_event(&mut host, &mut join)?;
+    assert_eq!(service.player_count(), 1);
+    assert_eq!(header_text(&mut host, player_id).as_deref(), Some("HP 20"));
+    assert_eq!(footer_text(&mut host, player_id).as_deref(), Some("Steve"));
+
+    <LiveServerHost as Server>::with_player(&mut host, player_id, &mut |view| {
+        let _ = view.set_health(7.0);
+    });
+    host.tick_folia();
+    assert_eq!(header_text(&mut host, player_id).as_deref(), Some("HP 7"));
+    assert_eq!(footer_text(&mut host, player_id).as_deref(), Some("Steve"));
+
+    manager.disable_all(&mut host)?;
+    assert!(service.is_empty());
+    assert!(host.services().is_empty());
+    assert_eq!(host.commands().command_count(), 0);
+    assert_eq!(host.event_bus().listener_count(), 0);
+    assert_eq!(host.folia_mut().cancel_all_for_plugin(TabPlugin::NAME), 0);
     Ok(())
 }
