@@ -1,0 +1,98 @@
+# sunrise-tab
+
+A first-party, modular [NEZNAMY/TAB](https://github.com/NEZNAMY/TAB)-parity tablist engine for [Sunrise](https://github.com/sunrise-org/sunrise) servers.
+
+`sunrise-tab` reimplements the TAB feature set without Bukkit or packets: header/footer, tablist name formatting, teams and nametags, playerlist and belowname objectives, sidebar scoreboards, bossbars, animations, layout and placeholder output. The engine is transport-agnostic — it produces `TabPacket` values that a platform adapter applies — so rendering logic, sorting and placeholder resolution are pure and testable.
+
+## What it does
+
+- **Header/footer and tablist** — per-viewer headers/footers, display names, latency and visibility.
+- **Teams and nametags** — prefixes, suffixes, colours, collision rules, visibility modes and `show`/`hide`/`toggle` commands.
+- **Scoreboards** — objectives, sidebar/playerlist/belowname display slots, scores, and `announce` countdowns.
+- **Bossbars** — named bars with colour, style, progress, per-player toggles, `send` and `announce`.
+- **Layout, sorting and animations** — configurable layout types, five sorting modes, group/user properties and animated text.
+- **Placeholders** — universal placeholders plus an external resolver when another plugin registers one (see `soft_depends`).
+- **Config model** — TAB-style keys with `header-footer`, `scoreboard-teams` and other dash aliases, so existing configurations translate directly.
+
+## sunrise-plugin-sdk integration
+
+Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v3.5.0.
+
+| Item | Value |
+|---|---|
+| `Plugin` struct | `TabPlugin` |
+| Declared API version | `ApiVersion::new(3, 5)` |
+| Registered service | `Arc<TabService>` (`ctx.register_service`) |
+| `soft_depends` | `sunrise-papi` (optional placeholder provider) |
+| Command | `/tab` |
+
+The path dependency in `Cargo.toml` requires `sunrise-plugin-sdk ^3.3.0`; `Cargo.lock` pins 3.5.0, and the plugin advertises API 3.5.
+
+The binding subscribes to `PlayerJoinEvent` and `PlayerQuitEvent`, starts one global fixed-rate refresh task, and implements `save_state`/`restore_state` so a plugin-manager dev reload keeps configuration and tracked players. Header/footer text is passed through an external `PlaceholderResolver` service when one is present.
+
+## Commands
+
+The plugin registers `/tab`. The engine's parser also accepts the `sb`/`scoreboard` and `bossbar` roots for hosts that register those commands or dispatch through `TabService::execute`.
+
+| Command | Permission | Description |
+|---|---|---|
+| `/tab reload` | `tab.reload` | Re-reads `tab.toml` (or `config.toml`) and companion files |
+| `/tab debug <player>` | `tab.debug` | Prints a player's identity, group and tab/tag properties |
+| `/tab parse <player> <text>` | `tab.parse` | Renders placeholders in `<text>` for a player |
+| `/tab group <group> <property> [value] [-w <world>]` | `tab.change.<property>` | Sets a group property; omitting the value removes it |
+| `/tab player <player> <property> [value] [-w <world>]` | `tab.change.<property>` | Sets a player property; omitting the value removes it |
+| `/tab nametag <show\|hide\|toggle> [player]` | `tab.nametag.visibility` | Changes nametag visibility |
+| `/tab setcollision <player> <true\|false>` | `tab.setcollision` | Changes a player's collision rule |
+| `/sb on\|off\|toggle [player]` | `tab.scoreboard.toggle` | Enables, disables or toggles a player's scoreboard |
+| `/sb show <scoreboard> [player]` | `tab.scoreboard.show` | Shows a scoreboard |
+| `/sb announce <scoreboard> <seconds>` | `tab.announce.scoreboard` | Announces a scoreboard for a duration |
+| `/bossbar on\|off\|toggle [player]` | `tab.bossbar.toggle` | Enables, disables or toggles bossbars |
+| `/bossbar send <bar> <player>` | `tab.send.bar` | Sends a bar to one player |
+| `/bossbar announce <bar> <seconds>` | `tab.announce.bar` | Announces a bar for a duration |
+
+`tab.admin` grants every command permission to a player. Console is always allowed.
+
+## Persistence
+
+Configuration lives in `<data_dir>`:
+
+| File | Purpose |
+|---|---|
+| `tab.toml` (or `config.toml`) | Main configuration: header/footer, teams, objectives, bossbars, layout, sorting, placeholders |
+| `groups.toml` | Group properties and sorting |
+| `users.toml` | Per-player properties |
+| `animations.toml` | Animated text definitions |
+
+The files are loaded on enable and re-read by `tab reload`. Missing files fall back to defaults. A malformed file is logged on enable and keeps the current configuration; `tab reload` surfaces it as a command error instead of applying a partial config. `save_state`/`restore_state` serialize the active configuration plus tracked players for plugin-manager dev reloads; they do not write to `data_dir`.
+
+## Folia
+
+The plugin schedules one regionless global task with `global_scheduler_mut().run_at_fixed_rate(owner, 1, 20, ..)` — first run after one tick, then once per second. Each run refreshes online player snapshots and pushes the resulting packets. Join/quit events update state immediately, and the task is cancelled on disable.
+
+## Usage
+
+```rust
+use sunrise_tab::TabPlugin;
+
+// Default configuration; call with_bundle to supply parsed TOML sections.
+let mut plugin = TabPlugin::new()?;
+let service = plugin.service();
+
+// Execute a command through the engine and apply the packets it produced.
+let result = service.execute(&sender, "/tab reload", now_ms)?;
+service.apply_result(server, result);
+```
+
+## Building
+
+Requires Rust 1.95 and edition 2024. The crate depends on a local `../sunrise-plugin-sdk` checkout, so clone [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) next to this repository before building.
+
+## Testing
+
+```sh
+cargo test --locked
+```
+
+## License
+
+PolyForm Shield License 1.0.0, as declared in `Cargo.toml`. This is a source-available license, not an OSI open-source license.
