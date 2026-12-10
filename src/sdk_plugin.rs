@@ -17,7 +17,7 @@ use sunrise_plugin_sdk::feedback::{
 use sunrise_plugin_sdk::folia::FoliaTaskId;
 use sunrise_plugin_sdk::identity::PlayerId as SdkPlayerId;
 use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
-use sunrise_plugin_sdk::plugin::{CommandResult as SdkCommandResult, PluginMeta};
+use sunrise_plugin_sdk::plugin::{ApiVersion, CommandResult as SdkCommandResult, PluginMeta};
 use sunrise_plugin_sdk::scoreboard::{DisplaySlot, ObjectiveRenderType, Scoreboard};
 use sunrise_plugin_sdk::server::ServerContext;
 use sunrise_plugin_sdk::world_services::{GameMode, PlaceholderResolver};
@@ -239,7 +239,8 @@ impl TabPlugin {
     }
 
     pub fn with_bundle(bundle: TabConfigBundle) -> Result<Self, TabError> {
-        let mut meta = PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"));
+        let mut meta = PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
+            .with_api_version(ApiVersion::new(3, 5));
         meta.soft_depends.push(PAPI_SOFT_DEPENDENCY.to_string());
         Ok(Self {
             meta,
