@@ -168,3 +168,62 @@ footer = ["%player%"]
     assert_eq!(host.folia_mut().cancel_all_for_plugin(TabPlugin::NAME), 0);
     Ok(())
 }
+
+struct ExternalResolver;
+
+impl sunrise_plugin_sdk::world_services::PlaceholderResolver for ExternalResolver {
+    fn resolve(&self, _player: Option<PlayerId>, input: &str) -> String {
+        input.replace("%external%", "from-service")
+    }
+}
+
+#[test]
+fn external_resolver_service_fills_header_and_footer() -> SdkResult<()> {
+    let bundle = TabConfigBundle::from_toml(
+        r#"
+[header-footer]
+header = ["%external%"]
+footer = ["a %external% b"]
+"#,
+        "",
+        "",
+        "",
+    )
+    .map_err(plugin_error)?;
+    let plugin = TabPlugin::with_bundle(bundle).map_err(plugin_error)?;
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+
+    let mut host = LiveServerHost::new();
+    let resolver: Arc<dyn sunrise_plugin_sdk::world_services::PlaceholderResolver> =
+        Arc::new(ExternalResolver);
+    let owner = host.service_owner("tab-tests");
+    host.services_mut().register(owner, Arc::new(resolver))?;
+
+    let world = WorldId::new("overworld")?;
+    host.server_mut().add_world(MockWorld::new(world.clone()));
+    let player_id = PlayerId::new(42);
+    host.server_mut().add_player(MockPlayer::new(
+        player_id,
+        "Steve",
+        Location::at(world, 1.0, 64.0, 1.0),
+    ));
+    manager.enable_all(&mut host)?;
+
+    let mut join = PlayerJoinEvent {
+        player: player_id,
+        join_message: None,
+    };
+    dispatch_event(&mut host, &mut join)?;
+    assert_eq!(
+        header_text(&mut host, player_id).as_deref(),
+        Some("from-service")
+    );
+    assert_eq!(
+        footer_text(&mut host, player_id).as_deref(),
+        Some("a from-service b")
+    );
+
+    manager.disable_all(&mut host)?;
+    Ok(())
+}

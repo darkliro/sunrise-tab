@@ -20,7 +20,7 @@ use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
 use sunrise_plugin_sdk::plugin::{CommandResult as SdkCommandResult, PluginMeta};
 use sunrise_plugin_sdk::scoreboard::{DisplaySlot, ObjectiveRenderType, Scoreboard};
 use sunrise_plugin_sdk::server::ServerContext;
-use sunrise_plugin_sdk::world_services::GameMode;
+use sunrise_plugin_sdk::world_services::{GameMode, PlaceholderResolver};
 
 use crate::commands::{
     CommandSender, PERMISSION_ADMIN, PERMISSION_BOSSBAR_ANNOUNCE, PERMISSION_BOSSBAR_SEND,
@@ -149,6 +149,8 @@ impl TabService {
                     header,
                     footer,
                 } => {
+                    let header = resolve_external_placeholders(server, viewer, header);
+                    let footer = resolve_external_placeholders(server, viewer, footer);
                     let header = Component::from_legacy(&header);
                     let footer = Component::from_legacy(&footer);
                     server.with_player(SdkPlayerId::new(viewer.0), &mut |player| {
@@ -444,6 +446,17 @@ fn apply_scoreboard(board: &mut Scoreboard, action: ScoreboardAction) {
             }
         }
     }
+}
+
+fn resolve_external_placeholders(
+    server: &dyn ServerContext,
+    viewer: PlayerId,
+    text: String,
+) -> String {
+    let Some(resolver) = server.services().get::<Arc<dyn PlaceholderResolver>>() else {
+        return text;
+    };
+    resolver.resolve(Some(SdkPlayerId::new(viewer.0)), &text)
 }
 
 fn set_display_slot(board: &mut Scoreboard, slot: DisplaySlot, objective: Option<&str>) {
