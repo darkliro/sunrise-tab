@@ -314,9 +314,7 @@ impl TabEngine {
             ParsedCommand::Reload => {
                 let bundle = self.bundle.clone();
                 result.packets.extend(self.reload(bundle, now_ms)?);
-                result
-                    .messages
-                    .push("Reloaded sunrise-tab configuration".to_string());
+                result.messages.push(commands::RELOAD_MESSAGE.to_string());
             }
             ParsedCommand::Debug { player } => {
                 let target = self.find_player(&player)?.clone();

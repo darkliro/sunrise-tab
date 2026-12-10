@@ -4,6 +4,7 @@ use crate::{PlayerSnapshot, TabError};
 
 pub const PERMISSION_ADMIN: &str = "tab.admin";
 pub const PERMISSION_RELOAD: &str = "tab.reload";
+pub const RELOAD_MESSAGE: &str = "Reloaded sunrise-tab configuration";
 pub const PERMISSION_DEBUG: &str = "tab.debug";
 pub const PERMISSION_PARSE: &str = "tab.parse";
 pub const PERMISSION_SETCOLLISION: &str = "tab.setcollision";

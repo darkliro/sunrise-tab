@@ -227,3 +227,193 @@ footer = ["a %external% b"]
     manager.disable_all(&mut host)?;
     Ok(())
 }
+
+fn temp_data_root(label: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "sunrise-tab-{label}-{}-{nanos}",
+        std::process::id()
+    ))
+}
+
+fn write_config(root: &std::path::Path, contents: &str) {
+    let plugin_dir = root.join(TabPlugin::NAME);
+    std::fs::create_dir_all(&plugin_dir).expect("create plugin data dir");
+    std::fs::write(plugin_dir.join("tab.toml"), contents).expect("write tab.toml");
+}
+
+#[test]
+fn data_dir_config_loads_on_enable_and_reload_rereads_it() -> SdkResult<()> {
+    let root = temp_data_root("data-dir");
+    write_config(
+        &root,
+        r#"
+[header-footer]
+header = ["from-disk"]
+footer = ["%player%"]
+"#,
+    );
+
+    let plugin = TabPlugin::new().map_err(plugin_error)?;
+    let service = plugin.service();
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+
+    let mut host = LiveServerHost::new();
+    host.server_mut().set_data_dir(&root);
+    let world = WorldId::new("overworld")?;
+    host.server_mut().add_world(MockWorld::new(world.clone()));
+    let player_id = PlayerId::new(42);
+    host.server_mut().add_player(MockPlayer::new(
+        player_id,
+        "Steve",
+        Location::at(world, 1.0, 64.0, 1.0),
+    ));
+    manager.enable_all(&mut host)?;
+
+    let mut join = PlayerJoinEvent {
+        player: player_id,
+        join_message: None,
+    };
+    dispatch_event(&mut host, &mut join)?;
+    assert_eq!(
+        header_text(&mut host, player_id).as_deref(),
+        Some("from-disk")
+    );
+
+    write_config(
+        &root,
+        r#"
+[header-footer]
+header = ["reloaded-from-disk"]
+footer = ["%player%"]
+"#,
+    );
+    let actor = CommandActor::console();
+    let mut target = LiveServerHost::new();
+    let target_world = WorldId::new("overworld")?;
+    target
+        .server_mut()
+        .add_world(MockWorld::new(target_world.clone()));
+    target.server_mut().add_player(MockPlayer::new(
+        player_id,
+        "Steve",
+        Location::at(target_world, 1.0, 64.0, 1.0),
+    ));
+    let mut sink = VecMessageSink::new();
+    let message = ok_text(
+        host.commands()
+            .dispatch(&actor, &mut target, "/tab reload", &mut sink)?,
+        &sink,
+    );
+    assert!(
+        message.contains("Reloaded sunrise-tab configuration"),
+        "{message}"
+    );
+    assert_eq!(
+        header_text(&mut target, player_id).as_deref(),
+        Some("reloaded-from-disk")
+    );
+
+    write_config(&root, "not = [valid");
+    let mut invalid_sink = VecMessageSink::new();
+    let invalid =
+        host.commands()
+            .dispatch(&actor, &mut target, "/tab reload", &mut invalid_sink)?;
+    assert!(matches!(invalid, CommandResult::Error(_)), "{invalid:?}");
+    assert_eq!(
+        header_text(&mut target, player_id).as_deref(),
+        Some("reloaded-from-disk")
+    );
+
+    manager.disable_all(&mut host)?;
+    assert!(service.is_empty());
+    assert!(host.services().is_empty());
+    assert_eq!(host.commands().command_count(), 0);
+    assert_eq!(host.event_bus().listener_count(), 0);
+    assert_eq!(host.folia_mut().cancel_all_for_plugin(TabPlugin::NAME), 0);
+    std::fs::remove_dir_all(&root).ok();
+    Ok(())
+}
+
+#[test]
+fn invalid_data_dir_config_warns_and_keeps_default() -> SdkResult<()> {
+    let root = temp_data_root("invalid");
+    write_config(&root, "not = [valid");
+
+    let plugin = TabPlugin::new().map_err(plugin_error)?;
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+
+    let mut host = LiveServerHost::new();
+    host.server_mut().set_data_dir(&root);
+    manager.enable_all(&mut host)?;
+    assert!(
+        host.server()
+            .logger()
+            .entries()
+            .iter()
+            .any(|entry| entry.message.contains("config error")),
+        "expected a warning about the invalid config"
+    );
+    manager.disable_all(&mut host)?;
+    std::fs::remove_dir_all(&root).ok();
+    Ok(())
+}
+
+#[test]
+fn reload_plugin_restores_config_and_tracked_players() -> SdkResult<()> {
+    let bundle = TabConfigBundle::from_toml(
+        r#"
+[header-footer]
+header = ["before-reload"]
+footer = ["%player%"]
+"#,
+        "",
+        "",
+        "",
+    )
+    .map_err(plugin_error)?;
+    let plugin = TabPlugin::with_bundle(bundle).map_err(plugin_error)?;
+    let service = plugin.service();
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+
+    let mut host = LiveServerHost::new();
+    let world = WorldId::new("overworld")?;
+    host.server_mut().add_world(MockWorld::new(world.clone()));
+    let player_id = PlayerId::new(42);
+    host.server_mut().add_player(MockPlayer::new(
+        player_id,
+        "Steve",
+        Location::at(world, 1.0, 64.0, 1.0),
+    ));
+    manager.enable_all(&mut host)?;
+
+    let mut join = PlayerJoinEvent {
+        player: player_id,
+        join_message: None,
+    };
+    dispatch_event(&mut host, &mut join)?;
+    assert_eq!(service.player_count(), 1);
+
+    manager.reload_plugin(TabPlugin::NAME, &mut host)?;
+    assert_eq!(manager.state(TabPlugin::NAME), Some(&PluginState::Enabled));
+    assert_eq!(service.player_count(), 1);
+    host.tick_folia();
+    assert_eq!(
+        header_text(&mut host, player_id).as_deref(),
+        Some("before-reload")
+    );
+
+    manager.disable_all(&mut host)?;
+    assert!(service.is_empty());
+    assert!(host.services().is_empty());
+    assert_eq!(host.commands().command_count(), 0);
+    assert_eq!(host.event_bus().listener_count(), 0);
+    assert!(host.folia().folia_handle().is_empty());
+    Ok(())
+}

@@ -618,14 +618,24 @@ impl TabConfigBundle {
         let groups = GroupsConfig::from_toml(groups_toml)?;
         let users = UsersConfig::from_toml(users_toml)?;
         let animations = AnimationsConfig::from_toml(animations_toml)?;
-        Ok(Self {
+        Ok(Self::from_parts(config, groups, users, animations))
+    }
+
+    /// Builds a bundle from already-parsed sections without re-parsing TOML.
+    pub fn from_parts(
+        config: TabConfig,
+        groups: GroupsConfig,
+        users: UsersConfig,
+        animations: AnimationsConfig,
+    ) -> Self {
+        Self {
             config,
             groups,
             users,
             animations,
             dirty_version: 0,
             dirty_targets: BTreeSet::new(),
-        })
+        }
     }
 
     pub fn validate(&self) -> Result<(), TabError> {
