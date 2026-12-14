@@ -349,7 +349,7 @@ impl TabPlugin {
 
     pub fn with_bundle(bundle: TabConfigBundle) -> Result<Self, TabError> {
         let mut meta = PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
-            .with_api_version(ApiVersion::new(6, 0));
+            .with_api_version(ApiVersion::new(7, 0));
         meta.soft_depends.push(PAPI_SOFT_DEPENDENCY.to_string());
         Ok(Self {
             meta,
@@ -396,7 +396,7 @@ impl Plugin for TabPlugin {
         let refresh_service = Arc::clone(&self.service);
         let owner = ctx.folia_owner();
         let task = ctx.server().global_scheduler_mut().run_at_fixed_rate(
-            owner,
+            &owner,
             REFRESH_DELAY_TICKS,
             REFRESH_PERIOD_TICKS,
             Box::new(move |server, _handle| refresh_service.refresh(server, now_ms())),
@@ -418,7 +418,7 @@ impl Plugin for TabPlugin {
     fn on_disable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
         if let Some(task) = self.refresh_task.take() {
             let owner = ctx.folia_owner();
-            let _ = ctx.server().global_scheduler_mut().cancel(owner, task);
+            let _ = ctx.server().global_scheduler_mut().cancel(&owner, task);
         }
         self.service.clear();
         Ok(())
