@@ -535,6 +535,9 @@ fn game_mode_code(mode: GameMode) -> u8 {
         GameMode::Creative => 1,
         GameMode::Adventure => 2,
         GameMode::Spectator => 3,
+        // `GameMode` is `#[non_exhaustive]`: a mode this build does not know must not read as
+        // survival in `%gamemode%`, so it gets a value no real mode uses.
+        _ => u8::MAX,
     }
 }
 

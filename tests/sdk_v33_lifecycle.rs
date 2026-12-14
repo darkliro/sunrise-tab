@@ -4,7 +4,7 @@ use sunrise_plugin_sdk::actor::VecMessageSink;
 use sunrise_plugin_sdk::events::player::{PlayerJoinEvent, PlayerQuitEvent};
 use sunrise_plugin_sdk::prelude::{
     CommandActor, CommandResult, Component, LiveServerHost, Location, MockPlayer, MockWorld,
-    PlayerId, PluginManager, PluginState, SdkResult, Server, WorldId, dispatch_event,
+    PlayerId, PluginManager, PluginState, SdkResult, Server, WorldId, dispatch_event_observe,
 };
 use sunrise_tab::config::TabConfigBundle;
 use sunrise_tab::sdk_plugin::{TabPlugin, TabService};
@@ -68,7 +68,7 @@ fn tab_plugin_boots_and_tears_down_in_live_host() -> SdkResult<()> {
         player: player_id,
         join_message: None,
     };
-    dispatch_event(&mut host, &mut join)?;
+    dispatch_event_observe(&mut host, &mut join)?;
     assert_eq!(service.player_count(), 1);
     assert_eq!(service.player_names(), vec!["Steve".to_string()]);
 
@@ -99,7 +99,7 @@ fn tab_plugin_boots_and_tears_down_in_live_host() -> SdkResult<()> {
         player: player_id,
         quit_message: None,
     };
-    dispatch_event(&mut host, &mut quit)?;
+    dispatch_event_observe(&mut host, &mut quit)?;
     assert_eq!(service.player_count(), 0);
     assert!(service.is_empty());
 
@@ -148,7 +148,7 @@ footer = ["%player%"]
         player: player_id,
         join_message: None,
     };
-    dispatch_event(&mut host, &mut join)?;
+    dispatch_event_observe(&mut host, &mut join)?;
     assert_eq!(service.player_count(), 1);
     assert_eq!(header_text(&mut host, player_id).as_deref(), Some("HP 20"));
     assert_eq!(footer_text(&mut host, player_id).as_deref(), Some("Steve"));
@@ -214,7 +214,7 @@ footer = ["a %external% b"]
         player: player_id,
         join_message: None,
     };
-    dispatch_event(&mut host, &mut join)?;
+    dispatch_event_observe(&mut host, &mut join)?;
     assert_eq!(
         header_text(&mut host, player_id).as_deref(),
         Some("from-service")
@@ -278,7 +278,7 @@ footer = ["%player%"]
         player: player_id,
         join_message: None,
     };
-    dispatch_event(&mut host, &mut join)?;
+    dispatch_event_observe(&mut host, &mut join)?;
     assert_eq!(
         header_text(&mut host, player_id).as_deref(),
         Some("from-disk")
@@ -397,7 +397,7 @@ footer = ["%player%"]
         player: player_id,
         join_message: None,
     };
-    dispatch_event(&mut host, &mut join)?;
+    dispatch_event_observe(&mut host, &mut join)?;
     assert_eq!(service.player_count(), 1);
 
     manager.reload_plugin(TabPlugin::NAME, &mut host)?;
