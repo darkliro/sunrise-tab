@@ -1,4 +1,4 @@
-//! `sunrise-plugin-sdk` v3.3.0 host binding for the tab engine.
+//! `sunrise-plugin-sdk` v5.0.0 host binding for the tab engine.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -349,7 +349,7 @@ impl TabPlugin {
 
     pub fn with_bundle(bundle: TabConfigBundle) -> Result<Self, TabError> {
         let mut meta = PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
-            .with_api_version(ApiVersion::new(4, 0));
+            .with_api_version(ApiVersion::new(5, 0));
         meta.soft_depends.push(PAPI_SOFT_DEPENDENCY.to_string());
         Ok(Self {
             meta,

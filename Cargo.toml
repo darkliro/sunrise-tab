@@ -8,5 +8,5 @@ description = "A first-party, modular NEZNAMY/TAB-parity engine for Sunrise serv
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-sunrise-plugin-sdk = { path = "../sunrise-plugin-sdk", version = "4.0.0" }
+sunrise-plugin-sdk = { path = "../sunrise-plugin-sdk", version = "5.0.0" }
 toml = "1"

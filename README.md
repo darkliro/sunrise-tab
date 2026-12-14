@@ -16,12 +16,12 @@ A first-party, modular [NEZNAMY/TAB](https://github.com/NEZNAMY/TAB)-parity tabl
 
 ## sunrise-plugin-sdk integration
 
-Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v3.5.0.
+Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v5.0.0.
 
 | Item | Value |
 |---|---|
 | `Plugin` struct | `TabPlugin` |
-| Declared API version | `ApiVersion::new(3, 5)` |
+| Declared API version | `ApiVersion::new(5, 0)` |
 | Registered service | `Arc<TabService>` (`ctx.register_service`) |
 | `soft_depends` | `sunrise-papi` (optional placeholder provider) |
 | Command | `/tab` |
