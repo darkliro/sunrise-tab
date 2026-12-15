@@ -1,4 +1,4 @@
-//! `sunrise-plugin-sdk` v5.0.0 host binding for the tab engine.
+//! `sunrise-plugin-sdk` 8.1.2 host binding for the tab engine.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,11 +21,12 @@ use sunrise_plugin_sdk::feedback::{
     BossBar, BossBarColor as SdkBossBarColor, BossBarStyle as SdkBossBarStyle,
 };
 use sunrise_plugin_sdk::folia::FoliaTaskId;
-use sunrise_plugin_sdk::identity::PlayerId as SdkPlayerId;
+use sunrise_plugin_sdk::identity::{PlayerId as SdkPlayerId, WorldId};
 use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
 use sunrise_plugin_sdk::plugin::{ApiVersion, CommandResult as SdkCommandResult, PluginMeta};
 use sunrise_plugin_sdk::scoreboard::{DisplaySlot, ObjectiveRenderType, Scoreboard};
 use sunrise_plugin_sdk::server::ServerContext;
+use sunrise_plugin_sdk::world::WorldUuid;
 use sunrise_plugin_sdk::world_services::{GameMode, PlaceholderResolver};
 
 use crate::commands::{
@@ -81,25 +82,70 @@ struct PersistedState {
     players: Vec<PlayerSnapshot>,
 }
 
-/// Loads `<data_dir>/tab.toml` (or `config.toml`); `Ok(None)` means no config file exists.
+/// Loads configuration and runtime override files from `dir`; `Ok(None)` means none exist.
 fn load_bundle_from_dir(dir: &Path) -> Result<Option<TabConfigBundle>, TabError> {
-    let Some(config_path) = CONFIG_FILE_NAMES
+    let config_path = CONFIG_FILE_NAMES
         .iter()
         .map(|name| dir.join(name))
-        .find(|path| path.is_file())
-    else {
+        .find(|path| path.is_file());
+    let groups_path = dir.join(GROUPS_FILE_NAME);
+    let users_path = dir.join(USERS_FILE_NAME);
+    let animations_path = dir.join(ANIMATIONS_FILE_NAME);
+    if config_path.is_none()
+        && !groups_path.is_file()
+        && !users_path.is_file()
+        && !animations_path.is_file()
+    {
         return Ok(None);
+    }
+    let config = match config_path {
+        Some(path) => read_config_file(&path)?.unwrap_or_default(),
+        None => String::new(),
     };
-    let config = read_config_file(&config_path)?.unwrap_or_default();
-    let groups = read_config_file(&dir.join(GROUPS_FILE_NAME))?.unwrap_or_default();
-    let users = read_config_file(&dir.join(USERS_FILE_NAME))?.unwrap_or_default();
-    let animations = read_config_file(&dir.join(ANIMATIONS_FILE_NAME))?.unwrap_or_default();
+    let groups = read_config_file(&groups_path)?.unwrap_or_default();
+    let users = read_config_file(&users_path)?.unwrap_or_default();
+    let animations = read_config_file(&animations_path)?.unwrap_or_default();
     Ok(Some(TabConfigBundle::from_toml(
         &config,
         &groups,
         &users,
         &animations,
     )?))
+}
+
+fn write_runtime_file<T: Serialize>(
+    dir: &Path,
+    file_name: &str,
+    value: &T,
+    create_dir: bool,
+) -> Result<(), TabError> {
+    if create_dir {
+        fs::create_dir_all(dir).map_err(|error| {
+            TabError::Config(format!(
+                "failed to create {}: {error}",
+                dir.display()
+            ))
+        })?;
+    } else if !dir.exists() {
+        return Ok(());
+    }
+    let text = toml::to_string(value).map_err(|error| {
+        TabError::Config(format!("failed to serialize {file_name}: {error}"))
+    })?;
+    let path = dir.join(file_name);
+    let temp_path = dir.join(format!(".{file_name}.tmp"));
+    fs::write(&temp_path, text).map_err(|error| {
+        TabError::Config(format!(
+            "failed to write {}: {error}",
+            temp_path.display()
+        ))
+    })?;
+    fs::rename(&temp_path, &path).map_err(|error| {
+        TabError::Config(format!(
+            "failed to replace {}: {error}",
+            path.display()
+        ))
+    })
 }
 
 fn read_config_file(path: &Path) -> Result<Option<String>, TabError> {
@@ -138,6 +184,7 @@ pub struct TabService {
     source_dir: Mutex<Option<PathBuf>>,
     display_owner: Mutex<Option<DisplayOwner>>,
     display_state: Mutex<DisplayState>,
+    world_uuids: Mutex<BTreeMap<String, WorldUuid>>,
 }
 
 impl TabService {
@@ -152,12 +199,65 @@ impl TabService {
             source_dir: Mutex::new(None),
             display_owner: Mutex::new(None),
             display_state: Mutex::new(DisplayState::default()),
+            world_uuids: Mutex::new(BTreeMap::new()),
         })
     }
 
     /// Points `/tab reload` at the plugin's data directory; `None` reloads the in-memory bundle.
     pub fn set_source_dir(&self, dir: Option<PathBuf>) {
         *lock(&self.source_dir) = dir;
+    }
+
+    fn current_world_uuid(server: &mut dyn ServerContext, world_id: &WorldId) -> WorldUuid {
+        let host_uuid = server
+            .chunk_world_host()
+            .and_then(|host| host.world_uuid(world_id));
+        resolve_world_uuid(host_uuid, world_id)
+    }
+
+    fn track_server_worlds(&self, server: &mut dyn ServerContext) {
+        let ids = server.world_ids();
+        let mut tracked = lock(&self.world_uuids);
+        for id in ids {
+            tracked.insert(id.key().to_owned(), Self::current_world_uuid(server, &id));
+        }
+    }
+
+    pub fn clear_world_uuids(&self) {
+        lock(&self.world_uuids).clear();
+    }
+
+    /// The tracked UUID for `world`, once resolved from the host or its deterministic fallback.
+    pub fn world_uuid(&self, world: &str) -> Option<WorldUuid> {
+        WorldId::new(world)
+            .ok()
+            .and_then(|id| lock(&self.world_uuids).get(id.key()).copied())
+    }
+
+    pub fn tracked_world_uuids(&self) -> BTreeMap<String, WorldUuid> {
+        lock(&self.world_uuids).clone()
+    }
+
+    fn persist_section<T: Serialize>(
+        &self,
+        file_name: &str,
+        value: &T,
+        create_dir: bool,
+    ) -> Result<(), TabError> {
+        let Some(dir) = lock(&self.source_dir).clone() else {
+            return Ok(());
+        };
+        write_runtime_file(&dir, file_name, value, create_dir)
+    }
+
+    fn persist_runtime_edits(&self, create_dir: bool) -> Result<(), TabError> {
+        let (groups, users) = {
+            let engine = lock(&self.engine);
+            let bundle = engine.bundle();
+            (bundle.groups.clone(), bundle.users.clone())
+        };
+        self.persist_section(GROUPS_FILE_NAME, &groups, create_dir)?;
+        self.persist_section(USERS_FILE_NAME, &users, create_dir)
     }
 
     fn set_display_owner(&self, owner: Option<DisplayOwner>) {
@@ -170,11 +270,11 @@ impl TabService {
 
     fn cleanup_display_target(
         &self,
-        mut display: Option<&mut dyn DisplayHost>,
+        display: Option<&mut dyn DisplayHost>,
         owner: &DisplayOwner,
     ) {
         let state = std::mem::take(&mut *lock(&self.display_state));
-        let Some(display) = display.as_deref_mut() else {
+        let Some(display) = display else {
             return;
         };
         for viewer in state.viewers.into_values() {
@@ -411,7 +511,17 @@ impl TabService {
                 packets,
             });
         }
-        lock(&self.engine).execute_command(sender, input, now_ms)
+        let persist_groups = matches!(command, ParsedCommand::GroupProperty { .. });
+        let persist_users = matches!(command, ParsedCommand::PlayerProperty { .. });
+        let result = lock(&self.engine).execute_command(sender, input, now_ms)?;
+        if persist_groups {
+            let groups = lock(&self.engine).bundle().groups.clone();
+            self.persist_section(GROUPS_FILE_NAME, &groups, true)?;
+        } else if persist_users {
+            let users = lock(&self.engine).bundle().users.clone();
+            self.persist_section(USERS_FILE_NAME, &users, true)?;
+        }
+        Ok(result)
     }
 
     /// Applies the packets a command produced to the live server.
@@ -420,6 +530,7 @@ impl TabService {
     }
 
     fn handle_join(&self, server: &mut dyn ServerContext, player: SdkPlayerId, now_ms: u64) {
+        self.track_server_worlds(server);
         let snapshot = snapshot_for(server, player, &player.to_string());
         let packets = lock(&self.engine).on_player_join(snapshot, now_ms);
         self.apply(server, packets);
@@ -432,6 +543,7 @@ impl TabService {
 
     /// Refreshes every online player's snapshot and pushes the engine's tab output to them.
     pub fn refresh(&self, server: &mut dyn ServerContext, now_ms: u64) {
+        self.track_server_worlds(server);
         let players = online_snapshots(server);
         let packets = {
             let mut engine = lock(&self.engine);
@@ -602,6 +714,7 @@ impl Plugin for TabPlugin {
             Err(error) => ctx.logger().warn(PLUGIN_NAME, &error.to_string()),
         }
         self.service.set_source_dir(Some(data_dir));
+        self.service.track_server_worlds(ctx.server());
 
         ctx.register_service(Arc::clone(&self.service))?;
 
@@ -646,8 +759,12 @@ impl Plugin for TabPlugin {
         if let Some(display_owner) = display_owner.as_ref() {
             self.service.cleanup_display(ctx.server(), display_owner);
         }
+        if let Err(error) = self.service.persist_runtime_edits(false) {
+            ctx.logger().warn(PLUGIN_NAME, &error.to_string());
+        }
         self.service.set_display_owner(None);
         self.service.clear();
+        self.service.clear_world_uuids();
         Ok(())
     }
 
@@ -754,6 +871,10 @@ fn snapshot_for(
         snapshot.ping_ms = i32::try_from(view.ping_ms()).unwrap_or(i32::MAX);
     });
     snapshot
+}
+
+fn resolve_world_uuid(host_uuid: Option<WorldUuid>, world_id: &WorldId) -> WorldUuid {
+    host_uuid.unwrap_or_else(|| WorldUuid::for_world_id(world_id))
 }
 
 fn game_mode_code(mode: GameMode) -> u8 {
@@ -1059,6 +1180,17 @@ mod tests {
                 entities: vec!["Target".to_string()],
             },
         }
+    }
+
+    #[test]
+    fn resolve_world_uuid_falls_back_to_deterministic_world_id_uuid() {
+        let world = WorldId::new("overworld").unwrap();
+        assert_eq!(
+            resolve_world_uuid(None, &world),
+            WorldUuid::for_world_id(&world)
+        );
+        let host_uuid = WorldUuid::new(0x1234_5678_9abc_def0);
+        assert_eq!(resolve_world_uuid(Some(host_uuid), &world), host_uuid);
     }
 
     #[test]

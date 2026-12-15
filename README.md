@@ -16,19 +16,23 @@ A first-party, modular [NEZNAMY/TAB](https://github.com/NEZNAMY/TAB)-parity tabl
 
 ## sunrise-plugin-sdk integration
 
-Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v5.0.0.
+Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) 8.1.2.
 
 | Item | Value |
 |---|---|
 | `Plugin` struct | `TabPlugin` |
-| Declared API version | `ApiVersion::new(5, 0)` |
+| Declared API version | `ApiVersion::new(8, 0)` |
 | Registered service | `Arc<TabService>` (`ctx.register_service`) |
 | `soft_depends` | `sunrise-papi` (optional placeholder provider) |
 | Command | `/tab` |
 
-The path dependency in `Cargo.toml` requires `sunrise-plugin-sdk ^3.3.0`; `Cargo.lock` pins 3.5.0, and the plugin advertises API 3.5.
+The path dependency in `Cargo.toml` requires `sunrise-plugin-sdk ^8.1.2`; the plugin advertises API 8.0.
 
 The binding subscribes to `PlayerJoinEvent` and `PlayerQuitEvent`, starts one global fixed-rate refresh task, and implements `save_state`/`restore_state` so a plugin-manager dev reload keeps configuration and tracked players. Header/footer text is passed through an external `PlaceholderResolver` service when one is present.
+
+Sidebars and teams are applied through the SDK `DisplayHost` capability when the host provides one, with the legacy `Scoreboard` fallback otherwise; owned display state is cleaned up on disable.
+
+Worlds are tracked by `WorldUuid` via `ChunkWorldHost::world_uuid`, falling back to the deterministic `WorldUuid::for_world_id` when the host has no assigned UUID. Tracking runs on enable, join and refresh alongside the existing world-name config matching, and clears on disable.
 
 ## Commands
 
@@ -63,7 +67,9 @@ Configuration lives in `<data_dir>`:
 | `users.toml` | Per-player properties |
 | `animations.toml` | Animated text definitions |
 
-The files are loaded on enable and re-read by `tab reload`. Missing files fall back to defaults. A malformed file is logged on enable and keeps the current configuration; `tab reload` surfaces it as a command error instead of applying a partial config. `save_state`/`restore_state` serialize the active configuration plus tracked players for plugin-manager dev reloads; they do not write to `data_dir`.
+The files are loaded on enable and re-read by `tab reload`. Missing files fall back to defaults. A malformed file is logged on enable and keeps the current configuration; `tab reload` surfaces it as a command error instead of applying a partial config.
+
+Runtime `/tab group` and `/tab player` edits are persisted to `groups.toml` and `users.toml` under `<data_dir>` on each mutation and flushed again on disable, so tab formatting edits survive restarts and reloads. `save_state`/`restore_state` serialize the active configuration plus tracked players for plugin-manager dev reloads.
 
 ## Folia
 
