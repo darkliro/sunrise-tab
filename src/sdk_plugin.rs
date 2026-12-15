@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use sunrise_plugin_sdk::actor::MessageSink;
 use sunrise_plugin_sdk::brigadier::ArgumentType;
 use sunrise_plugin_sdk::command::{ArgSpec, CommandContext, CommandSpec};
-use sunrise_plugin_sdk::component::Component;
+use sunrise_plugin_sdk::component::{Component, NamedColor};
+use sunrise_plugin_sdk::display::{DisplayHost, DisplayOwner, SidebarHandle, TeamSpec};
 use sunrise_plugin_sdk::error::{SdkError, SdkResult};
 use sunrise_plugin_sdk::event::EventPriority;
 use sunrise_plugin_sdk::events::player::{PlayerJoinEvent, PlayerQuitEvent};
@@ -116,11 +117,27 @@ fn plugin_error(error: impl std::fmt::Display) -> SdkError {
     SdkError::PluginError(error.to_string())
 }
 
+#[derive(Default)]
+struct ViewerDisplayState {
+    sidebar_handle: Option<SidebarHandle>,
+    active_sidebar: Option<String>,
+    objectives: BTreeMap<String, String>,
+    scores: BTreeMap<String, BTreeMap<String, (i32, Option<String>)>>,
+}
+
+#[derive(Default)]
+struct DisplayState {
+    viewers: BTreeMap<PlayerId, ViewerDisplayState>,
+    teams: BTreeMap<String, TeamSpec>,
+}
+
 /// Shared tab engine handle exposed to other plugins through the service registry.
 pub struct TabService {
     engine: Mutex<TabEngine>,
     bossbars: Mutex<BTreeMap<PlayerId, BTreeMap<String, BossBar>>>,
     source_dir: Mutex<Option<PathBuf>>,
+    display_owner: Mutex<Option<DisplayOwner>>,
+    display_state: Mutex<DisplayState>,
 }
 
 impl TabService {
@@ -133,12 +150,197 @@ impl TabService {
             engine: Mutex::new(TabEngine::new(bundle)?),
             bossbars: Mutex::new(BTreeMap::new()),
             source_dir: Mutex::new(None),
+            display_owner: Mutex::new(None),
+            display_state: Mutex::new(DisplayState::default()),
         })
     }
 
     /// Points `/tab reload` at the plugin's data directory; `None` reloads the in-memory bundle.
     pub fn set_source_dir(&self, dir: Option<PathBuf>) {
         *lock(&self.source_dir) = dir;
+    }
+
+    fn set_display_owner(&self, owner: Option<DisplayOwner>) {
+        *lock(&self.display_owner) = owner;
+    }
+
+    fn cleanup_display(&self, server: &mut dyn ServerContext, owner: &DisplayOwner) {
+        self.cleanup_display_target(server.display_host(), owner);
+    }
+
+    fn cleanup_display_target(
+        &self,
+        mut display: Option<&mut dyn DisplayHost>,
+        owner: &DisplayOwner,
+    ) {
+        let state = std::mem::take(&mut *lock(&self.display_state));
+        let Some(display) = display.as_deref_mut() else {
+            return;
+        };
+        for viewer in state.viewers.into_values() {
+            if let Some(handle) = viewer.sidebar_handle {
+                let _ = display.remove_sidebar(owner, handle);
+            }
+        }
+        for name in state.teams.keys() {
+            let _ = display.remove_team(owner, name);
+        }
+    }
+
+    fn apply_display_scoreboard(
+        &self,
+        display: &mut dyn DisplayHost,
+        owner: &DisplayOwner,
+        viewer: PlayerId,
+        action: &ScoreboardAction,
+    ) -> bool {
+        let sidebar_name = crate::scoreboard::SIDEBAR_OBJECTIVE_NAME;
+        let mut all = lock(&self.display_state);
+        let entry = all.viewers.entry(viewer).or_default();
+        let targets_sidebar = |name: &str, entry: &ViewerDisplayState| {
+            name == sidebar_name || entry.active_sidebar.as_deref() == Some(name)
+        };
+        match action {
+            ScoreboardAction::CreateObjective { name, title, .. }
+            | ScoreboardAction::UpdateObjective { name, title, .. } => {
+                if !targets_sidebar(name, entry) {
+                    return false;
+                }
+                entry.objectives.insert(name.clone(), title.clone());
+                if entry.active_sidebar.as_deref() == Some(name.as_str()) {
+                    let _ = refresh_display_sidebar(display, owner, viewer, entry);
+                }
+                true
+            }
+            ScoreboardAction::RemoveObjective { name } => {
+                if !targets_sidebar(name, entry) {
+                    return false;
+                }
+                entry.objectives.remove(name);
+                entry.scores.remove(name);
+                if entry.active_sidebar.as_deref() == Some(name.as_str()) {
+                    remove_display_sidebar(display, owner, entry);
+                    entry.active_sidebar = None;
+                }
+                true
+            }
+            ScoreboardAction::DisplaySidebar { objective } => {
+                match objective {
+                    Some(name) => {
+                        entry.active_sidebar = Some(name.clone());
+                        let _ = refresh_display_sidebar(display, owner, viewer, entry);
+                    }
+                    None => {
+                        remove_display_sidebar(display, owner, entry);
+                        entry.active_sidebar = None;
+                    }
+                }
+                true
+            }
+            ScoreboardAction::SetScore {
+                objective,
+                holder,
+                score,
+                display_name,
+                ..
+            } => {
+                if !targets_sidebar(objective, entry) {
+                    return false;
+                }
+                entry
+                    .scores
+                    .entry(objective.clone())
+                    .or_default()
+                    .insert(holder.clone(), (*score, display_name.clone()));
+                if entry.active_sidebar.as_deref() == Some(objective.as_str()) {
+                    let _ = refresh_display_sidebar(display, owner, viewer, entry);
+                }
+                true
+            }
+            ScoreboardAction::ResetScore { objective, holder } => {
+                if !targets_sidebar(objective, entry) {
+                    return false;
+                }
+                if let Some(scores) = entry.scores.get_mut(objective) {
+                    scores.remove(holder);
+                }
+                if entry.active_sidebar.as_deref() == Some(objective.as_str()) {
+                    let _ = refresh_display_sidebar(display, owner, viewer, entry);
+                }
+                true
+            }
+            ScoreboardAction::DisplayPlayerList { .. } | ScoreboardAction::DisplayBelowName { .. } => {
+                false
+            }
+        }
+    }
+
+    fn apply_display_team(
+        &self,
+        display: &mut dyn DisplayHost,
+        owner: &DisplayOwner,
+        action: crate::TeamAction,
+    ) {
+        let mut all = lock(&self.display_state);
+        let state = &mut *all;
+        match action {
+            crate::TeamAction::Create {
+                name,
+                prefix,
+                suffix,
+                color_code,
+                entities,
+                ..
+            } => {
+                let mut spec = TeamSpec::new(name);
+                spec.prefix = Component::from_legacy(&prefix);
+                spec.suffix = Component::from_legacy(&suffix);
+                spec.color = color_code.and_then(NamedColor::from_legacy_code);
+                spec.entries = entities;
+                let _ = display.set_team(owner, spec.clone());
+                state.teams.insert(spec.name.clone(), spec);
+            }
+            crate::TeamAction::Update {
+                name,
+                prefix,
+                suffix,
+                color_code,
+                ..
+            } => {
+                let spec = state
+                    .teams
+                    .entry(name.clone())
+                    .or_insert_with(|| TeamSpec::new(name));
+                spec.prefix = Component::from_legacy(&prefix);
+                spec.suffix = Component::from_legacy(&suffix);
+                spec.color = color_code.and_then(NamedColor::from_legacy_code);
+                let _ = display.set_team(owner, spec.clone());
+            }
+            crate::TeamAction::Remove { name } => {
+                let _ = display.remove_team(owner, &name);
+                state.teams.remove(&name);
+            }
+            crate::TeamAction::AddEntities { name, entities } => {
+                let spec = state
+                    .teams
+                    .entry(name.clone())
+                    .or_insert_with(|| TeamSpec::new(name));
+                for entity in entities {
+                    if !spec.entries.contains(&entity) {
+                        spec.entries.push(entity);
+                    }
+                }
+                let _ = display.set_team(owner, spec.clone());
+            }
+            crate::TeamAction::RemoveEntities { name, entities } => {
+                let spec = state
+                    .teams
+                    .entry(name.clone())
+                    .or_insert_with(|| TeamSpec::new(name));
+                spec.entries.retain(|entry| !entities.contains(entry));
+                let _ = display.set_team(owner, spec.clone());
+            }
+        }
     }
 
     /// Replaces the active configuration, returning the packets needed to repaint clients.
@@ -251,6 +453,7 @@ impl TabService {
     }
 
     fn apply(&self, server: &mut dyn ServerContext, packets: Vec<TabPacket>) {
+        let owner = lock(&self.display_owner).clone();
         for packet in packets {
             match packet {
                 TabPacket::SetHeaderFooter {
@@ -267,8 +470,26 @@ impl TabService {
                             .set_tab_list_header_footer(Some(header.clone()), Some(footer.clone()));
                     });
                 }
-                TabPacket::Scoreboard { action, .. } => {
-                    apply_scoreboard(server.scoreboard_mut(), action);
+                TabPacket::Scoreboard { viewer, action } => {
+                    let handled = if let Some(owner) = owner.as_ref()
+                        && let Some(display) = server.display_host()
+                    {
+                        self.apply_display_scoreboard(display, owner, viewer, &action)
+                    } else {
+                        false
+                    };
+                    if !handled {
+                        apply_scoreboard(server.scoreboard_mut(), action);
+                    }
+                }
+                TabPacket::Team { action, .. } => {
+                    if let Some(owner) = owner.as_ref()
+                        && let Some(display) = server.display_host()
+                    {
+                        self.apply_display_team(display, owner, action);
+                    } else {
+                        apply_team_scoreboard(server.scoreboard_mut(), action);
+                    }
                 }
                 TabPacket::BossBar { viewer, action } => {
                     self.apply_bossbar(server, viewer, action);
@@ -369,6 +590,7 @@ impl Plugin for TabPlugin {
     }
 
     fn on_enable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+        self.service.set_display_owner(Some(ctx.display_owner()));
         let data_dir = ctx.data_dir();
         match load_bundle_from_dir(&data_dir) {
             Ok(Some(bundle)) => {
@@ -420,6 +642,11 @@ impl Plugin for TabPlugin {
             let owner = ctx.folia_owner();
             let _ = ctx.server().global_scheduler_mut().cancel(&owner, task);
         }
+        let display_owner = lock(&self.service.display_owner).clone();
+        if let Some(display_owner) = display_owner.as_ref() {
+            self.service.cleanup_display(ctx.server(), display_owner);
+        }
+        self.service.set_display_owner(None);
         self.service.clear();
         Ok(())
     }
@@ -596,6 +823,111 @@ fn apply_scoreboard(board: &mut Scoreboard, action: ScoreboardAction) {
     }
 }
 
+fn refresh_display_sidebar(
+    display: &mut dyn DisplayHost,
+    owner: &DisplayOwner,
+    viewer: PlayerId,
+    state: &mut ViewerDisplayState,
+) -> SdkResult<()> {
+    let Some(objective) = state.active_sidebar.clone() else {
+        return Ok(());
+    };
+    let title = state
+        .objectives
+        .get(&objective)
+        .cloned()
+        .unwrap_or_else(|| objective.clone());
+    let title = Component::from_legacy(&title);
+    let mut entries: Vec<_> = state
+        .scores
+        .get(&objective)
+        .into_iter()
+        .flat_map(|scores| scores.iter())
+        .collect();
+    entries.sort_by(|(left_holder, (left_score, _)), (right_holder, (right_score, _))| {
+        right_score
+            .cmp(left_score)
+            .then_with(|| left_holder.cmp(right_holder))
+    });
+    let lines: Vec<Component> = entries
+        .into_iter()
+        .map(|(holder, (_, text))| {
+            Component::from_legacy(text.as_deref().unwrap_or(holder.as_str()))
+        })
+        .collect();
+    let sdk_viewer = SdkPlayerId::new(viewer.0);
+    if let Some(handle) = state.sidebar_handle {
+        display.update_sidebar(owner, handle, &title, &lines)
+    } else {
+        let handle = display.set_sidebar(owner, sdk_viewer, &title, &lines)?;
+        state.sidebar_handle = Some(handle);
+        Ok(())
+    }
+}
+
+fn remove_display_sidebar(
+    display: &mut dyn DisplayHost,
+    owner: &DisplayOwner,
+    state: &mut ViewerDisplayState,
+) {
+    if let Some(handle) = state.sidebar_handle.take() {
+        let _ = display.remove_sidebar(owner, handle);
+    }
+}
+
+fn apply_team_scoreboard(board: &mut Scoreboard, action: crate::TeamAction) {
+    match action {
+        crate::TeamAction::Create {
+            name,
+            prefix,
+            suffix,
+            color_code,
+            friendly_invisibles,
+            entities,
+            ..
+        } => {
+            let team = board.register_team(name);
+            team.prefix = Component::from_legacy(&prefix);
+            team.suffix = Component::from_legacy(&suffix);
+            team.color = color_code.and_then(NamedColor::from_legacy_code);
+            team.can_see_friendly_invisibles = friendly_invisibles;
+            for entity in entities {
+                team.add_entry(entity);
+            }
+        }
+        crate::TeamAction::Update {
+            name,
+            prefix,
+            suffix,
+            color_code,
+            friendly_invisibles,
+            ..
+        } => {
+            let team = board.register_team(name);
+            team.prefix = Component::from_legacy(&prefix);
+            team.suffix = Component::from_legacy(&suffix);
+            team.color = color_code.and_then(NamedColor::from_legacy_code);
+            team.can_see_friendly_invisibles = friendly_invisibles;
+        }
+        crate::TeamAction::Remove { name } => {
+            board.unregister_team(&name);
+        }
+        crate::TeamAction::AddEntities { name, entities } => {
+            let team = board.register_team(name);
+            for entity in entities {
+                team.add_entry(entity);
+            }
+        }
+        crate::TeamAction::RemoveEntities { name, entities } => {
+            if let Some(team) = board.get_team_mut(&name) {
+                for entity in &entities {
+                    team.remove_entry(entity);
+                }
+            }
+        }
+    }
+}
+
 fn resolve_external_placeholders(
     server: &dyn ServerContext,
     viewer: PlayerId,
@@ -673,4 +1005,138 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scoreboard::SIDEBAR_OBJECTIVE_NAME;
+    use crate::{CollisionRule, NameTagVisibility, TeamAction};
+    use sunrise_plugin_sdk::manager::PluginManager;
+    use sunrise_plugin_sdk::display::DisplayEngine;
+    use sunrise_plugin_sdk::live_host::LiveServerHost;
+
+    fn sidebar_packets(viewer: PlayerId) -> Vec<TabPacket> {
+        vec![
+            TabPacket::Scoreboard {
+                viewer,
+                action: ScoreboardAction::CreateObjective {
+                    name: SIDEBAR_OBJECTIVE_NAME.to_string(),
+                    title: "&aBoard".to_string(),
+                    render_type: RenderType::Integer,
+                },
+            },
+            TabPacket::Scoreboard {
+                viewer,
+                action: ScoreboardAction::DisplaySidebar {
+                    objective: Some(SIDEBAR_OBJECTIVE_NAME.to_string()),
+                },
+            },
+            TabPacket::Scoreboard {
+                viewer,
+                action: ScoreboardAction::SetScore {
+                    objective: SIDEBAR_OBJECTIVE_NAME.to_string(),
+                    holder: "§0§r".to_string(),
+                    score: 1,
+                    display_name: Some("&fLine".to_string()),
+                    number_format: None,
+                },
+            },
+        ]
+    }
+
+    fn team_create_packet(viewer: PlayerId) -> TabPacket {
+        TabPacket::Team {
+            viewer,
+            action: TeamAction::Create {
+                name: "tab-1".to_string(),
+                prefix: "&cP".to_string(),
+                suffix: "&rS".to_string(),
+                color_code: Some('c'),
+                collision: CollisionRule::Always,
+                visibility: NameTagVisibility::Always,
+                friendly_invisibles: false,
+                entities: vec!["Target".to_string()],
+            },
+        }
+    }
+
+    #[test]
+    fn adopts_display_host_for_sidebar_and_teams_and_cleans_up() {
+        let mut host = LiveServerHost::new();
+        let owner = host.plugin_context(PLUGIN_NAME).display_owner();
+        let service = TabService::new().expect("service");
+        service.set_display_owner(Some(owner.clone()));
+        let mut display = DisplayEngine::new();
+        let viewer = PlayerId(7);
+        let mut packets = sidebar_packets(viewer);
+        packets.push(team_create_packet(viewer));
+        for packet in &packets {
+            match packet {
+                TabPacket::Scoreboard {
+                    viewer, action, ..
+                } => {
+                    assert!(service.apply_display_scoreboard(&mut display, &owner, *viewer, action));
+                }
+                TabPacket::Team { action, .. } => {
+                    service.apply_display_team(&mut display, &owner, action.clone());
+                }
+                _ => panic!("unexpected packet"),
+            }
+        }
+        let handle = display
+            .active_sidebar(SdkPlayerId::new(viewer.0))
+            .expect("sidebar adopted");
+        assert_eq!(
+            display.sidebar_title(handle),
+            Some(&Component::from_legacy("&aBoard"))
+        );
+        assert_eq!(
+            display.sidebar_lines(handle),
+            Some(&[Component::from_legacy("&fLine")][..])
+        );
+        let team = display.team("tab-1").expect("team adopted");
+        assert_eq!(team.entries, vec!["Target".to_string()]);
+        assert_eq!(team.color, Some(NamedColor::Red));
+        assert_eq!(display.team_owner("tab-1"), Some(PLUGIN_NAME));
+        assert!(!display.packets().is_empty());
+
+        service.cleanup_display_target(Some(&mut display), &owner);
+        assert!(display.active_sidebar(SdkPlayerId::new(viewer.0)).is_none());
+        assert!(display.team("tab-1").is_none());
+    }
+
+    #[test]
+    fn falls_back_without_display_host_and_reloads_cleanly() {
+        let mut host = LiveServerHost::new();
+        assert!(ServerContext::display_host(&mut host).is_none());
+        let plugin = TabPlugin::new().expect("plugin");
+        let service = plugin.service();
+        let mut manager = PluginManager::new();
+        manager.register(Box::new(plugin)).expect("register");
+        manager.enable_plugin(PLUGIN_NAME, &mut host).expect("enable");
+        let viewer = PlayerId(11);
+        let mut packets = sidebar_packets(viewer);
+        packets.push(team_create_packet(viewer));
+        service.apply(&mut host, packets);
+
+        let board = host.scoreboard();
+        let objective = board
+            .get_objective(SIDEBAR_OBJECTIVE_NAME)
+            .expect("sidebar objective fallback");
+        assert_eq!(objective.display_slot, Some(DisplaySlot::Sidebar));
+        assert_eq!(objective.get_score("§0§r"), Some(1));
+        let team = board.get_team("tab-1").expect("team fallback");
+        assert!(team.has_entry("Target"));
+        assert_eq!(team.color, Some(NamedColor::Red));
+
+        manager.disable_plugin(PLUGIN_NAME, &mut host).expect("disable");
+        assert!(manager.enabled_plugins().is_empty());
+        manager.enable_plugin(PLUGIN_NAME, &mut host).expect("re-enable");
+        service.apply(&mut host, sidebar_packets(viewer));
+        manager.reload_plugin(PLUGIN_NAME, &mut host).expect("reload");
+        service.apply(&mut host, sidebar_packets(viewer));
+        manager.disable_plugin(PLUGIN_NAME, &mut host).expect("disable again");
+        assert!(manager.enabled_plugins().is_empty());
+    }
 }
