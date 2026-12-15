@@ -349,7 +349,7 @@ impl TabPlugin {
 
     pub fn with_bundle(bundle: TabConfigBundle) -> Result<Self, TabError> {
         let mut meta = PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
-            .with_api_version(ApiVersion::new(7, 0));
+            .with_api_version(ApiVersion::new(8, 0));
         meta.soft_depends.push(PAPI_SOFT_DEPENDENCY.to_string());
         Ok(Self {
             meta,
