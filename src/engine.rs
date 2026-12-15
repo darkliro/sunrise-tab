@@ -55,6 +55,118 @@ pub struct TabEngine {
     layout: LayoutManager,
     forced_bossbars: BTreeMap<PlayerId, BTreeSet<String>>,
     scoreboard_announcement: Option<ScoreboardAnnouncement>,
+    dirty_players: BTreeSet<PlayerId>,
+    team_names: BTreeMap<PlayerId, String>,
+    dynamic_text: bool,
+}
+
+fn uses_dynamic_text(bundle: &TabConfigBundle) -> bool {
+    fn dynamic(text: &str) -> bool {
+        text.contains('%')
+    }
+    if !bundle.animations.animations.is_empty() {
+        return true;
+    }
+    let cfg = &bundle.config;
+    let hf = &cfg.header_footer;
+    if hf.enabled {
+        if hf.header.iter().any(|line| dynamic(line))
+            || hf.footer.iter().any(|line| dynamic(line))
+            || hf.disable_condition.as_deref().is_some_and(dynamic)
+        {
+            return true;
+        }
+        for design in [&hf.per_world, &hf.per_server, &hf.designs]
+            .into_iter()
+            .flat_map(|designs| designs.values())
+        {
+            if design.header.iter().any(|line| dynamic(line))
+                || design.footer.iter().any(|line| dynamic(line))
+                || design.display_condition.as_deref().is_some_and(dynamic)
+            {
+                return true;
+            }
+        }
+    }
+    if cfg.tablist_name_formatting.disable_condition.as_deref().is_some_and(dynamic)
+        || cfg.scoreboard_teams.disable_condition.as_deref().is_some_and(dynamic)
+        || cfg.scoreboard_teams.sorting_types.iter().any(|item| dynamic(item))
+    {
+        return true;
+    }
+    for props in bundle
+        .groups
+        .groups
+        .values()
+        .chain(bundle.groups.per_world.values().flat_map(|groups| groups.values()))
+        .chain(bundle.users.users.values())
+        .chain(bundle.users.per_world.values().flat_map(|users| users.values()))
+    {
+        if props.values().any(|value| dynamic(value)) {
+            return true;
+        }
+    }
+    let pl = &cfg.playerlist_objective;
+    if pl.enabled
+        && (dynamic(&pl.title)
+            || dynamic(&pl.value)
+            || pl.fancy_value.as_deref().is_some_and(dynamic))
+    {
+        return true;
+    }
+    let bl = &cfg.belowname_objective;
+    if bl.enabled
+        && (dynamic(&bl.title)
+            || dynamic(&bl.value)
+            || bl.fancy_value.as_deref().is_some_and(dynamic)
+            || bl.fancy_value_default.as_deref().is_some_and(dynamic))
+    {
+        return true;
+    }
+    if cfg.bossbar.enabled
+        && cfg.bossbar.bars.values().any(|bar| {
+            dynamic(&bar.text)
+                || dynamic(&bar.progress)
+                || bar.display_condition.as_deref().is_some_and(dynamic)
+        })
+    {
+        return true;
+    }
+    if cfg.scoreboard.enabled
+        && cfg.scoreboard.scoreboards.values().any(|board| {
+            dynamic(&board.title)
+                || board.lines.iter().any(|line| dynamic(line))
+                || board.display_condition.as_deref().is_some_and(dynamic)
+        })
+    {
+        return true;
+    }
+    if cfg.layout.enabled {
+        if cfg.layout.layouts.values().any(|layout| {
+            layout.condition.as_deref().is_some_and(dynamic)
+                || layout.fixed_slots.iter().any(|slot| dynamic(slot))
+                || layout.groups.values().any(|group| {
+                    group.condition.as_deref().is_some_and(dynamic)
+                        || group.slots.iter().any(|slot| dynamic(slot))
+                })
+        }) {
+            return true;
+        }
+        if cfg.layout.remaining_players_text.replace("%s", "").contains('%') {
+            return true;
+        }
+    }
+    if cfg.conditions.values().any(|condition| {
+        condition.conditions.iter().any(|item| dynamic(item))
+            || dynamic(&condition.yes)
+            || dynamic(&condition.no)
+    }) {
+        return true;
+    }
+    cfg.placeholder_output_replacements
+        .values()
+        .flat_map(|map| map.values())
+        .any(|value| dynamic(value))
 }
 
 impl TabEngine {
@@ -72,6 +184,7 @@ impl TabEngine {
 
         let mut placeholders = PlaceholderRegistry::with_builtins();
         Self::configure_placeholders(&mut placeholders, &bundle);
+        let dynamic_text = uses_dynamic_text(&bundle);
 
         Ok(Self {
             bundle,
@@ -90,6 +203,9 @@ impl TabEngine {
             layout,
             forced_bossbars: BTreeMap::new(),
             scoreboard_announcement: None,
+            dirty_players: BTreeSet::new(),
+            team_names: BTreeMap::new(),
+            dynamic_text,
         })
     }
 
@@ -123,6 +239,11 @@ impl TabEngine {
 
     pub fn on_player_join(&mut self, player: PlayerSnapshot, now_ms: u64) -> Vec<TabPacket> {
         self.players.insert(player.id, player.clone());
+        if self.dynamic_text {
+            self.dirty_players.extend(self.players.keys().copied());
+        } else {
+            self.dirty_players.insert(player.id);
+        }
         let mut packets = Vec::new();
         {
             let ctx = PlaceholderContext::new(&self.server, &self.players);
@@ -141,12 +262,16 @@ impl TabEngine {
                 &ctx,
             ));
         }
-        packets.extend(self.refresh_all(now_ms));
+        packets.extend(self.refresh_dirty(now_ms));
         packets
     }
 
     pub fn on_player_quit(&mut self, player_id: PlayerId, now_ms: u64) -> Vec<TabPacket> {
         self.players.remove(&player_id);
+        self.dirty_players.remove(&player_id);
+        if self.dynamic_text {
+            self.dirty_players.extend(self.players.keys().copied());
+        }
         self.scheduler.remove_player(player_id);
         self.sorting.remove_player(player_id);
         self.forced_bossbars.remove(&player_id);
@@ -158,97 +283,218 @@ impl TabEngine {
         self.playerlist.remove_player(player_id);
         self.layout.remove_player(player_id);
         packets.extend(self.nametags.remove_player(player_id));
-        packets.extend(self.refresh_all(now_ms));
+        packets.extend(self.refresh_dirty(now_ms));
         packets
     }
 
     pub fn on_player_update(&mut self, player: PlayerSnapshot, now_ms: u64) -> Vec<TabPacket> {
-        self.players.insert(player.id, player);
-        self.refresh_all(now_ms)
+        let id = player.id;
+        self.players.insert(id, player);
+        self.dirty_players.insert(id);
+        self.refresh_dirty(now_ms)
     }
 
     /// Replaces the tracked snapshots without refreshing; the next `tick` renders them.
     pub fn sync_players(&mut self, players: Vec<PlayerSnapshot>) {
         for player in players {
-            self.players.insert(player.id, player);
+            if self.players.get(&player.id) != Some(&player) {
+                self.dirty_players.insert(player.id);
+                self.players.insert(player.id, player);
+            }
         }
     }
 
     pub fn tick(&mut self, now_ms: u64) -> Vec<TabPacket> {
-        {
+        let placeholder_dirty = {
             let ctx = PlaceholderContext::new(&self.server, &self.players);
-            drop(self.scheduler.tick(now_ms, &self.placeholders, &ctx));
+            !self
+                .scheduler
+                .tick(now_ms, &self.placeholders, &ctx)
+                .is_empty()
+        };
+        let animation_dirty = !self.animations.tick(now_ms).is_empty();
+        if self.dynamic_text && (placeholder_dirty || animation_dirty) {
+            self.dirty_players.extend(self.players.keys().copied());
         }
         let mut packets = self.expire_scoreboard_announcement(now_ms);
-        packets.extend(self.refresh_all(now_ms));
+        packets.extend(self.refresh_dirty(now_ms));
         packets
     }
 
     pub fn refresh_all(&mut self, now_ms: u64) -> Vec<TabPacket> {
+        self.dirty_players.extend(self.players.keys().copied());
+        self.refresh_dirty(now_ms)
+    }
+
+    fn refresh_dirty(&mut self, now_ms: u64) -> Vec<TabPacket> {
+        let team_names = {
+            let players: Vec<&PlayerSnapshot> = self.players.values().collect();
+            let ctx = PlaceholderContext::new(&self.server, &self.players);
+            self.sorting
+                .assign_team_names(&players, &self.placeholders, &ctx)
+        };
+        let mut dirty = std::mem::take(&mut self.dirty_players);
+        for (id, name) in &team_names {
+            if self.players.contains_key(id) && self.team_names.get(id) != Some(name) {
+                dirty.insert(*id);
+            }
+        }
+        let full = dirty.len() == self.players.len();
+        self.team_names = team_names;
+
         let mut packets = Vec::new();
         let minimessage = self.bundle.config.components.minimessage_support;
         let players: Vec<&PlayerSnapshot> = self.players.values().collect();
         let ctx = PlaceholderContext::new(&self.server, &self.players);
 
-        packets.extend(self.header_footer.tick(
-            &players,
-            &self.bundle.config.header_footer,
-            &self.animations,
-            &self.placeholders,
-            &ctx,
-            now_ms,
-            minimessage,
-        ));
-        packets.extend(self.playerlist.tick(
-            &players,
-            &self.bundle,
-            &self.animations,
-            &self.placeholders,
-            &ctx,
-            now_ms,
-        ));
-
-        let team_names = self
-            .sorting
-            .assign_team_names(&players, &self.placeholders, &ctx);
-        for viewer in &players {
-            for target in &players {
-                let Some(team_name) = team_names.get(&target.id) else {
-                    continue;
-                };
-                packets.extend(self.nametags.sync_pair(
-                    viewer,
-                    target,
-                    team_name,
-                    &self.bundle,
-                    &self.animations,
-                    &self.placeholders,
-                    &ctx,
-                    now_ms,
-                ));
+        if !dirty.is_empty() {
+            let dirty_players: Vec<&PlayerSnapshot> = if full {
+                players.clone()
+            } else {
+                dirty
+                    .iter()
+                    .filter_map(|id| self.players.get(id))
+                    .collect()
+            };
+            packets.extend(self.header_footer.tick(
+                &dirty_players,
+                &self.bundle.config.header_footer,
+                &self.animations,
+                &self.placeholders,
+                &ctx,
+                now_ms,
+                minimessage,
+            ));
+        }
+        if !dirty.is_empty() {
+            if full {
+                for viewer in &players {
+                    for target in &players {
+                        packets.extend(self.playerlist.sync_pair(
+                            viewer,
+                            target,
+                            &self.bundle,
+                            &self.animations,
+                            &self.placeholders,
+                            &ctx,
+                            now_ms,
+                        ));
+                    }
+                }
+            } else {
+                let mut pairs = BTreeSet::new();
+                for id in &dirty {
+                    if !self.players.contains_key(id) {
+                        continue;
+                    }
+                    for other in self.players.keys() {
+                        pairs.insert((*id, *other));
+                        pairs.insert((*other, *id));
+                    }
+                }
+                for (viewer_id, target_id) in &pairs {
+                    let (Some(viewer), Some(target)) = (
+                        self.players.get(viewer_id),
+                        self.players.get(target_id),
+                    ) else {
+                        continue;
+                    };
+                    packets.extend(self.playerlist.sync_pair(
+                        viewer,
+                        target,
+                        &self.bundle,
+                        &self.animations,
+                        &self.placeholders,
+                        &ctx,
+                        now_ms,
+                    ));
+                }
+            }
+            if full {
+                for viewer in &players {
+                    for target in &players {
+                        let Some(team_name) = self.team_names.get(&target.id) else {
+                            continue;
+                        };
+                        packets.extend(self.nametags.sync_pair(
+                            viewer,
+                            target,
+                            team_name,
+                            &self.bundle,
+                            &self.animations,
+                            &self.placeholders,
+                            &ctx,
+                            now_ms,
+                        ));
+                    }
+                }
+            } else {
+                let mut pairs = BTreeSet::new();
+                for id in &dirty {
+                    if !self.players.contains_key(id) {
+                        continue;
+                    }
+                    for other in self.players.keys() {
+                        pairs.insert((*id, *other));
+                        pairs.insert((*other, *id));
+                    }
+                }
+                for (viewer_id, target_id) in &pairs {
+                    let (Some(viewer), Some(target)) = (
+                        self.players.get(viewer_id),
+                        self.players.get(target_id),
+                    ) else {
+                        continue;
+                    };
+                    let Some(team_name) = self.team_names.get(target_id) else {
+                        continue;
+                    };
+                    packets.extend(self.nametags.sync_pair(
+                        viewer,
+                        target,
+                        team_name,
+                        &self.bundle,
+                        &self.animations,
+                        &self.placeholders,
+                        &ctx,
+                        now_ms,
+                    ));
+                }
             }
         }
 
-        packets.extend(self.scoreboard.refresh_all(
-            now_ms,
-            &self.placeholders,
-            &self.animations,
-            &ctx,
-        ));
-        packets.extend(self.bossbar.refresh_all(
-            now_ms,
-            &self.placeholders,
-            &self.animations,
-            &ctx,
-        ));
-        packets.extend(self.objectives.refresh_all(
-            now_ms,
-            &self.placeholders,
-            &self.animations,
-            &ctx,
-        ));
-        self.layout
-            .refresh_all(now_ms, &self.placeholders, &self.animations, &ctx);
+        let dirty_or_changed = full || !dirty.is_empty() || self.dynamic_text;
+        if dirty_or_changed || self.bundle.config.scoreboard.enabled {
+            packets.extend(self.scoreboard.refresh_all(
+                now_ms,
+                &self.placeholders,
+                &self.animations,
+                &ctx,
+            ));
+        }
+        if dirty_or_changed || self.bundle.config.bossbar.enabled {
+            packets.extend(self.bossbar.refresh_all(
+                now_ms,
+                &self.placeholders,
+                &self.animations,
+                &ctx,
+            ));
+        }
+        if dirty_or_changed
+            || self.bundle.config.playerlist_objective.enabled
+            || self.bundle.config.belowname_objective.enabled
+        {
+            packets.extend(self.objectives.refresh_all(
+                now_ms,
+                &self.placeholders,
+                &self.animations,
+                &ctx,
+            ));
+        }
+        if dirty_or_changed || self.bundle.config.layout.enabled {
+            self.layout
+                .refresh_all(now_ms, &self.placeholders, &self.animations, &ctx);
+        }
 
         packets
     }
@@ -278,6 +524,7 @@ impl TabEngine {
         self.header_footer.invalidate_all();
         self.playerlist.invalidate_all();
         self.scoreboard_announcement = None;
+        self.dynamic_text = uses_dynamic_text(&self.bundle);
 
         let mut packets = Vec::new();
         for (viewer, bars) in std::mem::take(&mut self.forced_bossbars) {
@@ -356,6 +603,7 @@ impl TabEngine {
                     }
                 }
                 self.bundle.take_dirty_targets();
+                self.dynamic_text = uses_dynamic_text(&self.bundle);
                 result.packets.extend(self.refresh_all(now_ms));
             }
             ParsedCommand::PlayerProperty {
@@ -383,6 +631,7 @@ impl TabEngine {
                     }
                 }
                 self.bundle.take_dirty_targets();
+                self.dynamic_text = uses_dynamic_text(&self.bundle);
                 result.packets.extend(self.refresh_all(now_ms));
             }
             ParsedCommand::NameTag { mode, player } => {
