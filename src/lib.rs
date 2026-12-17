@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! `sunrise-tab`: Transport-agnostic NEZNAMY/TAB-parity engine for Sunrise servers.
 //!
 //! Shared domain types live here so wave workers can implement feature modules in parallel

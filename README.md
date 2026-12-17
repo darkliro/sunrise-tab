@@ -1,6 +1,6 @@
 # sunrise-tab
 
-A first-party, modular [NEZNAMY/TAB](https://github.com/NEZNAMY/TAB)-parity tablist engine for [Sunrise](https://github.com/sunrise-org/sunrise) servers.
+A first-party, modular, clean-room [NEZNAMY/TAB](https://github.com/NEZNAMY/TAB)-compatible tablist engine for [Sunrise](https://github.com/sunrise-org/sunrise) servers.
 
 `sunrise-tab` reimplements the TAB feature set without Bukkit or packets: header/footer, tablist name formatting, teams and nametags, playerlist and belowname objectives, sidebar scoreboards, bossbars, animations, layout and placeholder output. The engine is transport-agnostic — it produces `TabPacket` values that a platform adapter applies — so rendering logic, sorting and placeholder resolution are pure and testable.
 
@@ -26,7 +26,7 @@ Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-
 | `soft_depends` | `sunrise-papi` (optional placeholder provider) |
 | Command | `/tab` |
 
-The path dependency in `Cargo.toml` requires `sunrise-plugin-sdk ^8.1.2`; the plugin advertises API 8.0.
+`Cargo.toml` pins `sunrise-plugin-sdk` to git tag `v8.1.2`; `Cargo.lock` pins the resolved SDK revision. The plugin advertises API 8.0.
 
 The binding subscribes to `PlayerJoinEvent` and `PlayerQuitEvent`, starts one global fixed-rate refresh task, and implements `save_state`/`restore_state` so a plugin-manager dev reload keeps configuration and tracked players. Header/footer text is passed through an external `PlaceholderResolver` service when one is present.
 
@@ -91,14 +91,19 @@ service.apply_result(server, result);
 
 ## Building
 
-Requires Rust 1.95 and edition 2024. The crate depends on a local `../sunrise-plugin-sdk` checkout, so clone [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) next to this repository before building.
+Requires Rust 1.95 and edition 2024. The `sunrise-plugin-sdk` dependency is fetched from its pinned git tag `v8.1.2`; no sibling checkout is required.
 
 ## Testing
 
 ```sh
-cargo test --locked
+cargo test --locked --all-targets
 ```
+
+## Clean-room provenance
+
+Clean-room implementation: zero upstream Java code is copied, translated, linked, or vendored. It is written from the public TAB documentation and aims to be compatible with NEZNAMY/TAB behaviour. The tracked compatibility ledger is a compatibility checklist, not derived source.
 
 ## License
 
-PolyForm Shield License 1.0.0, as declared in `Cargo.toml`. This is a source-available license, not an OSI open-source license.
+
+PolyForm Shield License 1.0.0, as declared in `Cargo.toml` and reproduced in [LICENSE](LICENSE). This is a source-available license, not an OSI open-source license.
