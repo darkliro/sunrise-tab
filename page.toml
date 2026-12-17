@@ -44,7 +44,7 @@ All commands are registered under `/tab` (plus `/sb` and `/bossbar` roots for ho
 - Optional: `sunrise-papi` for external placeholder resolution.
 '''
 authors = ["darkliro"]
-license = "MIT"
+license = "PolyForm-Shield-1.0.0"
 homepage = "https://github.com/darkliro/sunrise-tab"
 issues = "https://github.com/darkliro/sunrise-tab/issues"
 icon = "icon.png"
