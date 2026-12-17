@@ -1,0 +1,55 @@
+name = "Sunrise TAB"
+summary = "Clean-room NEZNAMY/TAB-compatible tablist, scoreboard and bossbar engine for Sunrise servers."
+description = '''
+# Sunrise TAB
+
+A first-party, clean-room, modular [NEZNAMY/TAB](https://github.com/NEZNAMY/TAB)-compatible tablist engine for Sunrise servers.
+
+## Features
+
+- **Header/footer and tablist** — per-viewer headers/footers, display names, latency and visibility.
+- **Teams and nametags** — prefixes, suffixes, colours, collision rules, visibility modes and `show`/`hide`/`toggle` commands.
+- **Scoreboards** — objectives, sidebar/playerlist/belowname display slots, scores and `announce` countdowns.
+- **Bossbars** — named bars with colour, style, progress, per-player toggles, `send` and `announce`.
+- **Layout, sorting and animations** — configurable layout types, sorting modes, group/user properties and animated text.
+- **Placeholders** — universal placeholders plus an external resolver when another plugin registers one (`sunrise-papi` soft dependency).
+- **Config model** — TAB-style keys with `header-footer`, `scoreboard-teams` and other dash aliases.
+
+## Commands
+
+All commands are registered under `/tab` (plus `/sb` and `/bossbar` roots for hosts that dispatch through `TabService`).
+
+| Command | Permission | Description |
+|---|---|---|
+| `/tab reload` | `tab.reload` | Re-reads configuration and companion files |
+| `/tab debug <player>` | `tab.debug` | Prints a player's identity, group and tab/tag properties |
+| `/tab parse <player> <text>` | `tab.parse` | Renders placeholders in text for a player |
+| `/tab group <group> <property> [value]` | `tab.change.<property>` | Sets or clears a group property |
+| `/tab player <player> <property> [value]` | `tab.change.<property>` | Sets or clears a player property |
+| `/tab nametag <show\|hide\|toggle> [player]` | `tab.nametag.visibility` | Changes nametag visibility |
+| `/tab setcollision <player> <true\|false>` | `tab.setcollision` | Changes a player's collision rule |
+| `/sb on\|off\|toggle [player]` | `tab.scoreboard.toggle` | Toggles a player's scoreboard |
+| `/sb show <scoreboard> [player]` | `tab.scoreboard.show` | Shows a scoreboard |
+| `/sb announce <scoreboard> <seconds>` | `tab.announce.scoreboard` | Announces a scoreboard for a duration |
+| `/bossbar on\|off\|toggle [player]` | `tab.bossbar.toggle` | Toggles bossbars for a player |
+| `/bossbar send <bar> <player>` | `tab.send.bar` | Sends a bar to one player |
+| `/bossbar announce <bar> <seconds>` | `tab.announce.bar` | Announces a bar for a duration |
+
+`tab.admin` grants every command permission. Console is always allowed.
+
+## Requirements
+
+- Sunrise server with plugin API 0.2.
+- Built against `sunrise-plugin-sdk` 8.1.2 (API 8.0).
+- Optional: `sunrise-papi` for external placeholder resolution.
+'''
+authors = ["darkliro"]
+license = "MIT"
+homepage = "https://github.com/darkliro/sunrise-tab"
+issues = "https://github.com/darkliro/sunrise-tab/issues"
+icon = "icon.png"
+categories = ["decoration", "utility"]
+
+[[screenshots]]
+path = "overview.png"
+caption = "Sunrise TAB overview"
