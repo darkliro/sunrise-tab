@@ -88,9 +88,21 @@ fn uses_dynamic_text(bundle: &TabConfigBundle) -> bool {
             }
         }
     }
-    if cfg.tablist_name_formatting.disable_condition.as_deref().is_some_and(dynamic)
-        || cfg.scoreboard_teams.disable_condition.as_deref().is_some_and(dynamic)
-        || cfg.scoreboard_teams.sorting_types.iter().any(|item| dynamic(item))
+    if cfg
+        .tablist_name_formatting
+        .disable_condition
+        .as_deref()
+        .is_some_and(dynamic)
+        || cfg
+            .scoreboard_teams
+            .disable_condition
+            .as_deref()
+            .is_some_and(dynamic)
+        || cfg
+            .scoreboard_teams
+            .sorting_types
+            .iter()
+            .any(|item| dynamic(item))
     {
         return true;
     }
@@ -98,9 +110,21 @@ fn uses_dynamic_text(bundle: &TabConfigBundle) -> bool {
         .groups
         .groups
         .values()
-        .chain(bundle.groups.per_world.values().flat_map(|groups| groups.values()))
+        .chain(
+            bundle
+                .groups
+                .per_world
+                .values()
+                .flat_map(|groups| groups.values()),
+        )
         .chain(bundle.users.users.values())
-        .chain(bundle.users.per_world.values().flat_map(|users| users.values()))
+        .chain(
+            bundle
+                .users
+                .per_world
+                .values()
+                .flat_map(|users| users.values()),
+        )
     {
         if props.values().any(|value| dynamic(value)) {
             return true;
@@ -152,7 +176,12 @@ fn uses_dynamic_text(bundle: &TabConfigBundle) -> bool {
         }) {
             return true;
         }
-        if cfg.layout.remaining_players_text.replace("%s", "").contains('%') {
+        if cfg
+            .layout
+            .remaining_players_text
+            .replace("%s", "")
+            .contains('%')
+        {
             return true;
         }
     }
@@ -351,10 +380,7 @@ impl TabEngine {
             let dirty_players: Vec<&PlayerSnapshot> = if full {
                 players.clone()
             } else {
-                dirty
-                    .iter()
-                    .filter_map(|id| self.players.get(id))
-                    .collect()
+                dirty.iter().filter_map(|id| self.players.get(id)).collect()
             };
             packets.extend(self.header_footer.tick(
                 &dirty_players,
@@ -393,10 +419,9 @@ impl TabEngine {
                     }
                 }
                 for (viewer_id, target_id) in &pairs {
-                    let (Some(viewer), Some(target)) = (
-                        self.players.get(viewer_id),
-                        self.players.get(target_id),
-                    ) else {
+                    let (Some(viewer), Some(target)) =
+                        (self.players.get(viewer_id), self.players.get(target_id))
+                    else {
                         continue;
                     };
                     packets.extend(self.playerlist.sync_pair(
@@ -440,10 +465,9 @@ impl TabEngine {
                     }
                 }
                 for (viewer_id, target_id) in &pairs {
-                    let (Some(viewer), Some(target)) = (
-                        self.players.get(viewer_id),
-                        self.players.get(target_id),
-                    ) else {
+                    let (Some(viewer), Some(target)) =
+                        (self.players.get(viewer_id), self.players.get(target_id))
+                    else {
                         continue;
                     };
                     let Some(team_name) = self.team_names.get(target_id) else {

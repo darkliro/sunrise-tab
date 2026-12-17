@@ -74,15 +74,23 @@ fn runtime_group_and_player_edits_survive_restart_and_reload() -> SdkResult<()> 
     let mut target = LiveServerHost::new();
     let mut sink = VecMessageSink::new();
     let group = ok_text(
-        host.commands()
-            .dispatch(&actor, &mut target, "/tab group _DEFAULT_ tabsuffix &7G", &mut sink)?,
+        host.commands().dispatch(
+            &actor,
+            &mut target,
+            "/tab group _DEFAULT_ tabsuffix &7G",
+            &mut sink,
+        )?,
         &sink,
     );
     assert!(group.contains("tabsuffix"), "{group}");
     let mut sink = VecMessageSink::new();
     let player = ok_text(
-        host.commands()
-            .dispatch(&actor, &mut target, "/tab player Steve tabprefix &aP", &mut sink)?,
+        host.commands().dispatch(
+            &actor,
+            &mut target,
+            "/tab player Steve tabprefix &aP",
+            &mut sink,
+        )?,
         &sink,
     );
     assert!(player.contains("tabprefix"), "{player}");
@@ -90,8 +98,14 @@ fn runtime_group_and_player_edits_survive_restart_and_reload() -> SdkResult<()> 
     let plugin_dir = root.join(TabPlugin::NAME);
     let groups = std::fs::read_to_string(plugin_dir.join("groups.toml")).expect("groups saved");
     let users = std::fs::read_to_string(plugin_dir.join("users.toml")).expect("users saved");
-    assert!(groups.contains("_DEFAULT_") && groups.contains("&7G"), "{groups}");
-    assert!(users.contains("tabprefix") && users.contains("&aP"), "{users}");
+    assert!(
+        groups.contains("_DEFAULT_") && groups.contains("&7G"),
+        "{groups}"
+    );
+    assert!(
+        users.contains("tabprefix") && users.contains("&aP"),
+        "{users}"
+    );
 
     let mut reload_sink = VecMessageSink::new();
     let reloaded = ok_text(
@@ -99,7 +113,10 @@ fn runtime_group_and_player_edits_survive_restart_and_reload() -> SdkResult<()> 
             .dispatch(&actor, &mut target, "/tab reload", &mut reload_sink)?,
         &reload_sink,
     );
-    assert!(reloaded.contains("Reloaded sunrise-tab configuration"), "{reloaded}");
+    assert!(
+        reloaded.contains("Reloaded sunrise-tab configuration"),
+        "{reloaded}"
+    );
     let mut debug_sink = VecMessageSink::new();
     let debug = ok_text(
         host.commands()

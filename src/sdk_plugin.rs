@@ -121,31 +121,20 @@ fn write_runtime_file<T: Serialize>(
 ) -> Result<(), TabError> {
     if create_dir {
         fs::create_dir_all(dir).map_err(|error| {
-            TabError::Config(format!(
-                "failed to create {}: {error}",
-                dir.display()
-            ))
+            TabError::Config(format!("failed to create {}: {error}", dir.display()))
         })?;
     } else if !dir.exists() {
         return Ok(());
     }
-    let text = toml::to_string(value).map_err(|error| {
-        TabError::Config(format!("failed to serialize {file_name}: {error}"))
-    })?;
+    let text = toml::to_string(value)
+        .map_err(|error| TabError::Config(format!("failed to serialize {file_name}: {error}")))?;
     let path = dir.join(file_name);
     let temp_path = dir.join(format!(".{file_name}.tmp"));
     fs::write(&temp_path, text).map_err(|error| {
-        TabError::Config(format!(
-            "failed to write {}: {error}",
-            temp_path.display()
-        ))
+        TabError::Config(format!("failed to write {}: {error}", temp_path.display()))
     })?;
-    fs::rename(&temp_path, &path).map_err(|error| {
-        TabError::Config(format!(
-            "failed to replace {}: {error}",
-            path.display()
-        ))
-    })
+    fs::rename(&temp_path, &path)
+        .map_err(|error| TabError::Config(format!("failed to replace {}: {error}", path.display())))
 }
 
 fn read_config_file(path: &Path) -> Result<Option<String>, TabError> {
@@ -268,11 +257,7 @@ impl TabService {
         self.cleanup_display_target(server.display_host(), owner);
     }
 
-    fn cleanup_display_target(
-        &self,
-        display: Option<&mut dyn DisplayHost>,
-        owner: &DisplayOwner,
-    ) {
+    fn cleanup_display_target(&self, display: Option<&mut dyn DisplayHost>, owner: &DisplayOwner) {
         let state = std::mem::take(&mut *lock(&self.display_state));
         let Some(display) = display else {
             return;
@@ -369,9 +354,8 @@ impl TabService {
                 }
                 true
             }
-            ScoreboardAction::DisplayPlayerList { .. } | ScoreboardAction::DisplayBelowName { .. } => {
-                false
-            }
+            ScoreboardAction::DisplayPlayerList { .. }
+            | ScoreboardAction::DisplayBelowName { .. } => false,
         }
     }
 
@@ -965,11 +949,13 @@ fn refresh_display_sidebar(
         .into_iter()
         .flat_map(|scores| scores.iter())
         .collect();
-    entries.sort_by(|(left_holder, (left_score, _)), (right_holder, (right_score, _))| {
-        right_score
-            .cmp(left_score)
-            .then_with(|| left_holder.cmp(right_holder))
-    });
+    entries.sort_by(
+        |(left_holder, (left_score, _)), (right_holder, (right_score, _))| {
+            right_score
+                .cmp(left_score)
+                .then_with(|| left_holder.cmp(right_holder))
+        },
+    );
     let lines: Vec<Component> = entries
         .into_iter()
         .map(|(holder, (_, text))| {
@@ -1133,9 +1119,9 @@ mod tests {
     use super::*;
     use crate::scoreboard::SIDEBAR_OBJECTIVE_NAME;
     use crate::{CollisionRule, NameTagVisibility, TeamAction};
-    use sunrise_plugin_sdk::manager::PluginManager;
     use sunrise_plugin_sdk::display::DisplayEngine;
     use sunrise_plugin_sdk::live_host::LiveServerHost;
+    use sunrise_plugin_sdk::manager::PluginManager;
 
     fn sidebar_packets(viewer: PlayerId) -> Vec<TabPacket> {
         vec![
@@ -1205,10 +1191,13 @@ mod tests {
         packets.push(team_create_packet(viewer));
         for packet in &packets {
             match packet {
-                TabPacket::Scoreboard {
-                    viewer, action, ..
-                } => {
-                    assert!(service.apply_display_scoreboard(&mut display, &owner, *viewer, action));
+                TabPacket::Scoreboard { viewer, action, .. } => {
+                    assert!(service.apply_display_scoreboard(
+                        &mut display,
+                        &owner,
+                        *viewer,
+                        action
+                    ));
                 }
                 TabPacket::Team { action, .. } => {
                     service.apply_display_team(&mut display, &owner, action.clone());
@@ -1246,7 +1235,9 @@ mod tests {
         let service = plugin.service();
         let mut manager = PluginManager::new();
         manager.register(Box::new(plugin)).expect("register");
-        manager.enable_plugin(PLUGIN_NAME, &mut host).expect("enable");
+        manager
+            .enable_plugin(PLUGIN_NAME, &mut host)
+            .expect("enable");
         let viewer = PlayerId(11);
         let mut packets = sidebar_packets(viewer);
         packets.push(team_create_packet(viewer));
@@ -1262,13 +1253,21 @@ mod tests {
         assert!(team.has_entry("Target"));
         assert_eq!(team.color, Some(NamedColor::Red));
 
-        manager.disable_plugin(PLUGIN_NAME, &mut host).expect("disable");
+        manager
+            .disable_plugin(PLUGIN_NAME, &mut host)
+            .expect("disable");
         assert!(manager.enabled_plugins().is_empty());
-        manager.enable_plugin(PLUGIN_NAME, &mut host).expect("re-enable");
+        manager
+            .enable_plugin(PLUGIN_NAME, &mut host)
+            .expect("re-enable");
         service.apply(&mut host, sidebar_packets(viewer));
-        manager.reload_plugin(PLUGIN_NAME, &mut host).expect("reload");
+        manager
+            .reload_plugin(PLUGIN_NAME, &mut host)
+            .expect("reload");
         service.apply(&mut host, sidebar_packets(viewer));
-        manager.disable_plugin(PLUGIN_NAME, &mut host).expect("disable again");
+        manager
+            .disable_plugin(PLUGIN_NAME, &mut host)
+            .expect("disable again");
         assert!(manager.enabled_plugins().is_empty());
     }
 }
